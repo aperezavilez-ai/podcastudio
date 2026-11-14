@@ -1486,14 +1486,11 @@ function PodcastStudioApp() {
         : 'Iniciando grabación con el motor nativo…');
       let res = null;
       try {
-        if (subiendo) {
-          // v3.2.2 — SUBIDA de sesión: el motor rechaza (correctamente)
-          // un start con otra sesión en curso, así que la transmisión
-          // en curso se detiene PRIMERO y la combinada 'recordStream'
-          // la reemplaza: el diseño aprobado del Hito 3 («la transición
-          // REINICIA la tubería»), el mismo orden parar→arrancar que
-          // usan las bajadas. nativeBusyRef sigue en true durante todo
-          // el reinicio: el vigilante no lo confunde con una muerte.
+        const estadoMotor = nativeStateRef.current;
+        const hayVistaPrevia = estadoMotor?.session === 'preview' || estadoMotor?.phase === 'vista-previa';
+        if (subiendo || hayVistaPrevia) {
+          // v3.2.2 / v3.3.3: la sesión anterior (o la vista previa) se
+          // detiene PRIMERO y se espera el apagado antes del start.
           try { await bridge.stop(); } catch (e) {}
           await esperarMotorApagado();
         }
@@ -1631,15 +1628,11 @@ function PodcastStudioApp() {
         : 'Iniciando transmisión con el motor nativo…');
       let res = null;
       try {
-        if (conGrabacion) {
-          // v3.2.2 — SUBIDA de sesión: el motor rechaza (correctamente)
-          // un start con otra sesión en curso, así que la grabación en
-          // curso se detiene PRIMERO (la parada cierra y valida su
-          // máster; la combinada graba un máster NUEVO, declarado como
-          // en las demás transiciones) y 'recordStream' la reemplaza.
-          // nativeBusyRef sigue en true durante todo el reinicio: el
-          // vigilante no lo confunde con una muerte del motor, y la UI
-          // de grabación NO se apaga ni parpadea durante el reinicio.
+        const estadoMotor = nativeStateRef.current;
+        const hayVistaPrevia = estadoMotor?.session === 'preview' || estadoMotor?.phase === 'vista-previa';
+        if (conGrabacion || hayVistaPrevia) {
+          // v3.2.2 / v3.3.3: la sesión anterior (o la vista previa) se
+          // detiene PRIMERO y se espera el apagado antes del start.
           try { await bridge.stop(); } catch (e) {}
           await esperarMotorApagado();
         }

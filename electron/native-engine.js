@@ -1195,8 +1195,8 @@ function createNativeEngine(deps) {
       // reales desde la v3.2.2), transmitir solo desde la vista
       // previa (sin cambios: no pedida por nadie) y la vista previa
       // contra cualquier sesión viva.
-      const esSoloVistaPrevia = state.session === 'preview' && ['vista-previa', 'encendiendo'].includes(state.phase) && (!gstProc || previewProc === gstProc);
-      const pideGrabar = session === 'record' || session === 'recordStream';
+      const esSoloVistaPrevia = state.session === 'preview' && ['vista-previa', 'encendiendo', 'apagado'].includes(state.phase);
+      const pideGrabar = session === 'record' || session === 'recordStream' || session === 'stream';
       if (!(esSoloVistaPrevia && pideGrabar)) {
         return { success: false, error: 'Ya hay una sesión del motor nativo en curso.' };
       }
