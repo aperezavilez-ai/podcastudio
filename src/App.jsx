@@ -1495,37 +1495,6 @@ function PodcastStudioApp() {
           await esperarMotorApagado();
         }
         const optsFuentes = prep.opts;
-        // Liberar las ranuras locales que van al motor ANTES de que GStreamer
-        // abra el hardware, evitando colisiones de acceso exclusivo USB.
-        const fuentesALiberar = optsFuentes.sources || (optsFuentes.cameraName ? [optsFuentes.cameraName] : []);
-        for (const nombreCrudo of fuentesALiberar) {
-          const nombre = String(nombreCrudo || '').trim().toLowerCase();
-          for (const camId of (camSlotsRef.current || [])) {
-            const slotIdx = camId - 1;
-            if (nativeReleasedCamsRef.current[slotIdx]) continue;
-            const meta = cameraMetaRef.current?.[slotIdx] || {};
-            if (meta?.type === 'remote') continue;
-            const stream = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
-            if (!stream || stream.mobileId) continue;
-            const candidatas = [(stream.getVideoTracks?.() || [])[0]?.label, meta?.label, meta?.videoInfo?.label]
-              .filter(Boolean).map((s) => String(s).trim().toLowerCase());
-            if (candidatas.some((c) => c && (nombre.includes(c) || c.includes(nombre)))) {
-              reacquireAttemptsRef.current = olvidarIntentosReadquisicion(reacquireAttemptsRef.current, slotIdx);
-              nativeReleasedCamsRef.current = {
-                ...nativeReleasedCamsRef.current,
-                [slotIdx]: { camId, deviceId: meta?.deviceId || null, label: meta?.label || nombreCrudo, type: meta?.type || null },
-              };
-              setNativeReleasedTiles((prev) => ({ ...prev, [slotIdx]: { label: meta?.label || nombreCrudo } }));
-              try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
-              const sinLiberada = { ...slotStreamsRef.current };
-              delete sinLiberada[slotIdx];
-              slotStreamsRef.current = sinLiberada;
-              setSlotStreams((prev) => { const next = { ...prev }; delete next[slotIdx]; return next; });
-              if (slotIdx === 0) { localStreamRef.current = null; setLocalStream(null); }
-              break;
-            }
-          }
-        }
         res = subiendo
           ? await bridge.start({ session: 'recordStream', projectName: topic || 'Proyecto_General', streamUrls: nativeStreamUrlsRef.current, ...optsFuentes })
           : await bridge.start({ session: 'record', projectName: topic || 'Proyecto_General', ...optsFuentes });
@@ -4453,22 +4422,9 @@ function PodcastStudioApp() {
       dispatchRemoteCommand('TOGGLE_RECORD');
       return;
     }
-    // HITO 3 (v3.2.0): con GStreamer disponible, el botón gobierna el
-    // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
-    // grabación ISO activa manda la cadena anterior, que es la que sabe
-    // grabar por cámara (declarado en el LEEME del hito).
-    if (window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
-      if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
-        await detenerGrabacionNativa();
-        return;
-      }
-      if (!isRecordingRef.current && nativeGstAvailable) {
-        await iniciarGrabacionNativa();
-        return;
-      }
-      if (!isRecordingRef.current && nativeGstUnavailable) {
-        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
-      }
+    if (isRecordingRef.current && nativeFlagsRef.current?.forRecord) {
+      await detenerGrabacionNativa();
+      return;
     }
     if (!isRecordingRef.current) {
       try {
