@@ -15,6 +15,7 @@ import './index.css';
 // Componentes y Configuración de Cintillos importados desde PODCASTUDIO
 import CintilloStylePicker from './components/CintilloStylePicker.jsx';
 import CintilloEditorModal from './components/CintilloEditorModal.jsx';
+import CintilloOverlay from './components/CintilloOverlay.jsx';
 import CameraConnectModal from './components/CameraConnectModal.jsx';
 import CameraCalibratorModal from './components/CameraCalibratorModal.jsx';
 import MultiFormatExportModal from './components/MultiFormatExportModal.jsx';
@@ -4382,16 +4383,9 @@ function PodcastStudioApp() {
   };
 
   const handleMasterChunk = (buffer) => {
-    // v3.0.1 — LA COMPUERTA QUE MATÓ EL FLUJO EN VIVO: hasta la v3.0.0
-    // esto solo reenviaba fragmentos si había streaming activo. Fuera de
-    // streaming (la autoprueba, y GRABAR SIN transmitir) la ventana
-    // descartaba TODOS los fragmentos WebM: el núcleo recibía 0 bytes
-    // (veredicto de autoprueba «sin flujo del renderer» en los tres
-    // arranques del 2026-11-12) y la grabación de la v2.0.0 murió con la
-    // FLV sin flujos por la misma causa. La regla correcta: los
-    // fragmentos van al núcleo siempre que exista UN consumidor real
-    // (streaming, grabación o autoprueba); en previsualización pura la
-    // compuerta sigue cerrada y el núcleo no transcodifica en vacío.
+    // Si el flujo está en WebCodecs, el programa se envía exclusivamente vía sendProgramVideoChunk/AudioChunk
+    if (programFlowRef.current.mode === 'webcodecs') return;
+    if (programFlowRef.current.mode !== 'webm' && !selfTestFlowRef.current) return;
     if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
@@ -4443,19 +4437,11 @@ function PodcastStudioApp() {
         isRecordingPausedRef.current = false;
         setCountdown(null);
 
-        // 2. Activar timer y estado de grabación inmediatamente
-        isRecordingRef.current = true;
-        setIsRecording(true);
-        setIsStartingRecording(false);
-        recordingStartTimeRef.current = Date.now();
-        pausedDurationRef.current = 0;
-        pauseStartRef.current = null;
-
-        // 3. Iniciar el compositor Master con el flujo del núcleo v2.0.0:
-        // WebCodecs (sin MediaRecorder de vídeo en el motor) si la
-        // plataforma lo soporta; WebM histórico si no. El estado REC ya
-        // está visible y el contador en marcha.
+        // 1. Determinar y asegurar el modo del flujo antes de activar grabación
         const flowMode = await decideProgramFlowMode();
+        programFlowRef.current.mode = flowMode;
+        notifyProgramFlowMode(flowMode);
+
         const masterStream = startBroadcastEngine({
           activeCam,
           pvwCam,
@@ -4490,11 +4476,19 @@ function PodcastStudioApp() {
             // el núcleo transcodifica una sola vez (respaldo declarado).
             switchEngineToWebmChunks();
             programFlowRef.current.mode = 'webm';
+            notifyProgramFlowMode('webm');
           }
         } else if (flowMode === 'webm') {
           programFlowRef.current.mode = 'webm';
         }
-        notifyProgramFlowMode(programFlowRef.current.mode || flowMode);
+
+        // 2. Activar timer y estado de grabación una vez que el flujo está asegurado
+        isRecordingRef.current = true;
+        setIsRecording(true);
+        setIsStartingRecording(false);
+        recordingStartTimeRef.current = Date.now();
+        pausedDurationRef.current = 0;
+        pauseStartRef.current = null;
 
         // Compuerta de primer fotograma (v1.5.0, Frente B): no se graba hasta
         // que el programa presente un fotograma REAL de cámara (fotograma
@@ -6685,12 +6679,26 @@ function PodcastStudioApp() {
               )}
 
 
-              {/* v1.6.1: el cintillo ya NO se dibuja como overlay DOM sobre el
-                  programa (era la copia «diseñada» que duplicaba al del
-                  canvas). La única representación visible y emitida es la
-                  que el motor dibuja en el canvas desde el estado
-                  sincronizado (engineCintillo): monitor, grabación y
-                  streaming muestran exactamente lo mismo. */}
+              {/* CINTILLO BROADCAST TRANSLÚCIDO 3D EN MONITOR MASTER */}
+              {cintillosVisible && cintillo?.active && (
+                <CintilloOverlay
+                  styleId={cintilloStyle}
+                  tag={cintillo.tag || 'TEMA'}
+                  text={cintillo.text || topic}
+                  subtitle={cintillo.subtitle || ''}
+                  accentColor={cintillo.color}
+                  logoUrl={cintillo.logoUrl || null}
+                  presetId={cintillo.presetId}
+                  position={cintilloPosition}
+                  size="large"
+                  format="16:9"
+                  liveOn={isStreaming || isRecording}
+                  animPhase={animPhase}
+                  animKey={animKey}
+                  className="z-40"
+                  onClose={() => setCintillosVisible(false)}
+                />
+              )}
 
               {/* TELEPROMPTER HUD SOBRE EL PROGRAMA (v3.2.1; reconstruido
                   en la v3.3.2): SOLO el texto en desplazamiento,

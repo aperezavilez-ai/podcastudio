@@ -230,6 +230,7 @@ function createProgramCore(deps) {
   let encoderIntentionalStop = false;
   let encoderLastFrameLogAt = 0;
   let preModeAudioChunks = [];
+  let webmHeaderBuffer = null;
   const joinBuffer = new FlvJoinBuffer();
   const destinations = new Map(); // id -> entry
   let sessionActive = false;
@@ -437,6 +438,7 @@ function createProgramCore(deps) {
         return false;
       }
       createSessionWriter();
+      proc._needsWebmHeader = (mode === 'webm');
       encoderProc = proc;
       log(`Núcleo v2: proceso de programa en marcha (modo ${mode}, codificador ${encoderLabel}).`);
       proc.stdout.on('data', (chunk) => fanout(chunk));
@@ -1238,13 +1240,26 @@ function createProgramCore(deps) {
 
   function writeWebm(buf) {
     if (!buf || buf.length === 0) return;
+    const isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    if (isEbml) {
+      webmHeaderBuffer = Buffer.from(buf);
+    }
     if (mode === 'webcodecs') {
-      log('Núcleo v2: cambio de modo webcodecs → webm; el grafo se reinicia.');
-      stopEncoder();
+      return;
+    }
+    if (!mode) {
+      if (!isEbml && !webmHeaderBuffer) return;
       mode = 'webm';
     }
-    if (!mode) mode = 'webm';
-    ensureEncoder().then((ok) => { if (ok && encoderProc) writeIntake(encoderProc, buf, 0); });
+    ensureEncoder().then((ok) => {
+      if (ok && encoderProc) {
+        if (encoderProc._needsWebmHeader && webmHeaderBuffer && !isEbml) {
+          writeIntake(encoderProc, webmHeaderBuffer, 0);
+          encoderProc._needsWebmHeader = false;
+        }
+        writeIntake(encoderProc, buf, 0);
+      }
+    });
   }
 
   // Espera a que el writer de sesión actual supere la compuerta del
@@ -1282,6 +1297,7 @@ function createProgramCore(deps) {
     selfTest = null;
     stopEncoder();
     mode = null;
+    webmHeaderBuffer = null;
     // Borrado best effort de los archivos de sesión ya sin referencias
     // (el de la sesión que se cierra se libera al vaciar su cola).
     const closing = sessionWritersByFile.get(sessionFilePath);
