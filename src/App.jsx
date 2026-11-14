@@ -1456,7 +1456,7 @@ function PodcastStudioApp() {
     if (comp.sources.length > 1) {
       return { opts: { sources: comp.sources, programIndex: 0 } };
     }
-    return { opts: { cameraName: comp.etiquetaPrograma } };
+    return { opts: { cameraName: comp.etiquetaPrograma, sources: comp.sources, programIndex: 0 } };
   };
 
   const iniciarGrabacionNativa = async () => {
@@ -1494,9 +1494,38 @@ function PodcastStudioApp() {
           try { await bridge.stop(); } catch (e) {}
           await esperarMotorApagado();
         }
-        // v3.3.0 (A) → v3.3.1 (defecto 4): las fuentes ya vienen
-        // preparadas (programa PGM primero) de prepararFuentesSesionNativa.
         const optsFuentes = prep.opts;
+        // Liberar las ranuras locales que van al motor ANTES de que GStreamer
+        // abra el hardware, evitando colisiones de acceso exclusivo USB.
+        const fuentesALiberar = optsFuentes.sources || (optsFuentes.cameraName ? [optsFuentes.cameraName] : []);
+        for (const nombreCrudo of fuentesALiberar) {
+          const nombre = String(nombreCrudo || '').trim().toLowerCase();
+          for (const camId of (camSlotsRef.current || [])) {
+            const slotIdx = camId - 1;
+            if (nativeReleasedCamsRef.current[slotIdx]) continue;
+            const meta = cameraMetaRef.current?.[slotIdx] || {};
+            if (meta?.type === 'remote') continue;
+            const stream = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
+            if (!stream || stream.mobileId) continue;
+            const candidatas = [(stream.getVideoTracks?.() || [])[0]?.label, meta?.label, meta?.videoInfo?.label]
+              .filter(Boolean).map((s) => String(s).trim().toLowerCase());
+            if (candidatas.some((c) => c && (nombre.includes(c) || c.includes(nombre)))) {
+              reacquireAttemptsRef.current = olvidarIntentosReadquisicion(reacquireAttemptsRef.current, slotIdx);
+              nativeReleasedCamsRef.current = {
+                ...nativeReleasedCamsRef.current,
+                [slotIdx]: { camId, deviceId: meta?.deviceId || null, label: meta?.label || nombreCrudo, type: meta?.type || null },
+              };
+              setNativeReleasedTiles((prev) => ({ ...prev, [slotIdx]: { label: meta?.label || nombreCrudo } }));
+              try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
+              const sinLiberada = { ...slotStreamsRef.current };
+              delete sinLiberada[slotIdx];
+              slotStreamsRef.current = sinLiberada;
+              setSlotStreams((prev) => { const next = { ...prev }; delete next[slotIdx]; return next; });
+              if (slotIdx === 0) { localStreamRef.current = null; setLocalStream(null); }
+              break;
+            }
+          }
+        }
         res = subiendo
           ? await bridge.start({ session: 'recordStream', projectName: topic || 'Proyecto_General', streamUrls: nativeStreamUrlsRef.current, ...optsFuentes })
           : await bridge.start({ session: 'record', projectName: topic || 'Proyecto_General', ...optsFuentes });
@@ -1971,10 +2000,11 @@ function PodcastStudioApp() {
       }
     };
 
-    if (FASES_MARCHA_NATIVAS.includes(phase) && Array.isArray(st.sourceNames) && st.sourceNames.length > 0) {
+    const sourceNamesEfectivos = (Array.isArray(st.sourceNames) && st.sourceNames.length > 0) ? st.sourceNames : (st.cameraName ? [st.cameraName] : []);
+    if (FASES_MARCHA_NATIVAS.includes(phase) && Array.isArray(st.sourceNames) && (st.sourceNames.length > 0 || sourceNamesEfectivos.length > 0)) {
       let cancelado = false;
       (async () => {
-        for (const nombreCrudo of st.sourceNames) {
+        for (const nombreCrudo of (st.sourceNames.length > 0 ? st.sourceNames : sourceNamesEfectivos)) {
           if (cancelado) return;
           const nombre = String(nombreCrudo || '').trim().toLowerCase();
           if (!nombre) continue;

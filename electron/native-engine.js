@@ -1333,6 +1333,8 @@ function createNativeEngine(deps) {
         nombresQueEntran.push(dispFuente.name || nombre);
       });
       fijar({ sourceNames: nombresQueEntran, programIndex: indiceProgramaBuilder });
+    } else if (device) {
+      fijar({ sourceNames: [device.name || cameraName || 'Cámara'], programIndex: 0 });
     }
     const bajoElPiso = caps.width < 1920 || caps.height < 1080;
     log(`Cámara «${device.name || ''}»: formato negociado ${caps.width}x${caps.height} a ${caps.framerate != null ? caps.framerate : '?'} fps (${caps.format || 'formato sin declarar'})${bajoElPiso ? ' — por debajo del piso 1080 del producto (declarado)' : ''}.`);
