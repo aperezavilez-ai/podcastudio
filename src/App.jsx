@@ -906,16 +906,19 @@ function PodcastStudioApp() {
     if (!el || !el.parentElement) return;
     const wrap = el.parentElement;
     const region = medirRegionPgmPrompter(wrap);
-    if (region) {
-      wrap.style.left = `${region.left.toFixed(1)}px`;
-      wrap.style.top = `${region.top.toFixed(1)}px`;
-      wrap.style.width = `${region.width.toFixed(1)}px`;
-      wrap.style.height = `${region.height.toFixed(1)}px`;
-    }
+    // v3.4.2: sin región PGM medida (al abrir, sin cámara de programa)
+    // el texto queda oculto: la app no abre con el guion pegado sobre
+    // el máster en negro. Con región, se coloca y se revela abajo.
+    if (!region) { el.style.visibility = 'hidden'; return; }
+    wrap.style.left = `${region.left.toFixed(1)}px`;
+    wrap.style.top = `${region.top.toFixed(1)}px`;
+    wrap.style.width = `${region.width.toFixed(1)}px`;
+    wrap.style.height = `${region.height.toFixed(1)}px`;
     const stripH = el.parentElement.clientHeight || 0;
     const textH = el.scrollHeight || el.offsetHeight || 0;
     const y = Math.max(-textH, stripH - teleprompterYRef.current);
     el.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
+    el.style.visibility = 'visible';
   };
 
   // Proyección del MISMO reloj sobre la caja de lectura del panel: su
@@ -4416,9 +4419,25 @@ function PodcastStudioApp() {
       dispatchRemoteCommand('TOGGLE_RECORD');
       return;
     }
-    if (isRecordingRef.current && nativeFlagsRef.current?.forRecord) {
-      await detenerGrabacionNativa();
-      return;
+    // HITO 3 (v3.2.0): con GStreamer disponible, el botón gobierna el
+    // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
+    // grabación ISO activa manda la cadena anterior, que es la que sabe
+    // grabar por cámara (declarado en el LEEME del hito).
+    // v3.4.2: restaurado el gobierno nativo del botón (fc014aa lo había
+    // desviado a la cadena heredada, cuyo flujo nunca llega al núcleo:
+    // la grabación moría sin rangos; ver LEEME-v342).
+    if (window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
+      if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
+        await detenerGrabacionNativa();
+        return;
+      }
+      if (!isRecordingRef.current && nativeGstAvailable) {
+        await iniciarGrabacionNativa();
+        return;
+      }
+      if (!isRecordingRef.current && nativeGstUnavailable) {
+        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
+      }
     }
     if (!isRecordingRef.current) {
       try {
@@ -6737,6 +6756,11 @@ function PodcastStudioApp() {
                       ref={teleprompterTextRef}
                       className="absolute top-0 w-[90%] left-[5%] text-center font-bold text-white whitespace-pre-wrap leading-relaxed"
                       style={{
+                        // v3.4.2: nace oculto; projectTeleprompterOverlay()
+                        // lo revela cuando ya midió la región PGM y colocó
+                        // el texto (antes del primer proyecto válido se
+                        // veía el guion completo pegado al abrir la app).
+                        visibility: 'hidden',
                         textShadow: '2px 2px 6px rgba(0,0,0,0.9)',
                         fontSize: `${teleprompterFontSize}px`
                         // v3.2.4: SIN transform fijo. La posición la escribe
