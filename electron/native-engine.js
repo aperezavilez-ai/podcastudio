@@ -1177,7 +1177,27 @@ function createNativeEngine(deps) {
     if (session === 'stream' && streamUrls.length === 0) {
       return { success: false, error: 'La sesión de transmisión necesita al menos un destino (streamUrls vacío).' };
     }
-    const sesionEnCurso = Boolean(gstProc) || ['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(state.phase);
+    let sesionEnCurso = Boolean(gstProc) || ['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(state.phase);
+    if (sesionEnCurso && (state.phase === 'validando' || (Boolean(gstProc) && intentionalStop))) {
+      // v3.4.3: si hay una sesión previa en fase de cierre (validando, o gstProc presente con parada en curso),
+      // la nueva llamada ESPERA la finalización limpia de esa parada (con límite de seguridad de ~10 s) y luego arranca.
+      log(`Sesión previa en fase de cierre (phase: «${state.phase}»): esperando finalización limpia antes de iniciar «${session}»…`);
+      const inicioEspera = Date.now();
+      while ((state.phase === 'validando' || Boolean(gstProc)) && (Date.now() - inicioEspera < 10000)) {
+        await sleepMs(100);
+      }
+      if (state.phase === 'validando' || Boolean(gstProc)) {
+        log('El cierre de la sesión previa superó el límite de seguridad de 10 s: forzando terminación.');
+        if (gstProc) {
+          matarProceso(gstProc);
+          gstProc = null;
+        }
+        fijar({ phase: 'apagado' });
+        return { success: false, error: 'La sesión anterior del motor nativo no cerró a tiempo.' };
+      }
+      sesionEnCurso = Boolean(gstProc) || ['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(state.phase);
+    }
+
     if (sesionEnCurso) {
       // v3.3.3 (defecto C) — la VISTA PREVIA CEDE ante grabar/
       // transmitir: es un estado de espera, no una sesión con

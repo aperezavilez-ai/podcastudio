@@ -1880,13 +1880,10 @@ function PodcastStudioApp() {
       // cámaras que vuelven en la misma pasada no elijan la misma
       // ranura (las aperturas son asíncronas: el mapa de streams aún
       // no refleja la primera cuando se decide la segunda).
+      // v3.4.3: La etiqueta y metadatos de las cámaras liberadas se CONSERVAN en
+      // nativeReleasedCamsRef.current durante la readquisición en vuelo. Solo se retiran
+      // cuando la readquisición confirma una pista en estado 'live'.
       const reservadas = { ...nativeReleasedCamsRef.current };
-      nativeReleasedCamsRef.current = { ...retenidas };
-      setNativeReleasedTiles((prev) => {
-        const next = {};
-        for (const k of Object.keys(retenidas)) next[k] = prev[k] || { label: retenidas[k]?.label || '' };
-        return next;
-      });
       for (const [slotKey, info] of entradas) {
         const slotIdx = Number(slotKey);
         delete reservadas[slotKey];
@@ -1926,7 +1923,32 @@ function PodcastStudioApp() {
           // probado (handleUsbConnect -> openProvenUsbStream), que ya
           // registra la cámara completa (stream + cameraMeta) y se
           // niega a pisar una pista viva de otro dispositivo.
-          try { const p = handleUsbConnect(info.deviceId, destinoIdx, info.label); if (p?.catch) p.catch(() => restaurarRegistro('la apertura USB falló')); } catch (e) { restaurarRegistro('la apertura USB falló'); }
+          try {
+            const p = handleUsbConnect(info.deviceId, destinoIdx, info.label);
+            if (p?.then) {
+              p.then((streamRes) => {
+                const live = streamRes?.getVideoTracks?.()?.some((t) => t && t.readyState === 'live');
+                if (live) {
+                  const sinEsta = { ...nativeReleasedCamsRef.current };
+                  delete sinEsta[slotIdx];
+                  if (destinoIdx !== slotIdx) delete sinEsta[destinoIdx];
+                  nativeReleasedCamsRef.current = sinEsta;
+                  setNativeReleasedTiles((prev) => {
+                    const next = { ...prev };
+                    delete next[slotIdx];
+                    if (destinoIdx !== slotIdx) delete next[destinoIdx];
+                    return next;
+                  });
+                } else {
+                  restaurarRegistro('la pista no está viva tras la apertura USB');
+                }
+              }).catch(() => restaurarRegistro('la apertura USB falló'));
+            } else if (p?.catch) {
+              p.catch(() => restaurarRegistro('la apertura USB falló'));
+            }
+          } catch (e) {
+            restaurarRegistro('la apertura USB falló');
+          }
         } else {
           // Sin deviceId guardado: reapertura directa con el
           // getUserMedia con timeout existente (respaldo declarado).
@@ -1968,6 +1990,16 @@ function PodcastStudioApp() {
             setCameraMeta((prev) => ({ ...prev, [escritura]: metaVuelta }));
             if (deviceIdVuelta) saveCameraToHistory({ deviceId: deviceIdVuelta, label: labelVuelta, type: metaVuelta.type, slot: escritura });
             if (escritura === 0) { localStreamRef.current = stream; setLocalStream(stream); }
+            const sinEsta = { ...nativeReleasedCamsRef.current };
+            delete sinEsta[slotIdx];
+            if (escritura !== slotIdx) delete sinEsta[escritura];
+            nativeReleasedCamsRef.current = sinEsta;
+            setNativeReleasedTiles((prev) => {
+              const next = { ...prev };
+              delete next[slotIdx];
+              if (escritura !== slotIdx) delete next[escritura];
+              return next;
+            });
           }).catch(() => restaurarRegistro('el respaldo falló'));
         }
       }
@@ -5165,6 +5197,16 @@ function PodcastStudioApp() {
       cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' } };
       setSlotStreams(prev => ({ ...prev, [slot]: stream }));
       setCameraMeta(prev => ({ ...prev, [slot]: { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' } }));
+      if (nativeReleasedCamsRef.current?.[slot]) {
+        const sinLiberada = { ...nativeReleasedCamsRef.current };
+        delete sinLiberada[slot];
+        nativeReleasedCamsRef.current = sinLiberada;
+        setNativeReleasedTiles((prev) => {
+          const next = { ...prev };
+          delete next[slot];
+          return next;
+        });
+      }
       if (slot >= camSlots.length && slot < 12) {
         const expandedSlots = Array.from({ length: slot + 1 }, (_, i) => i + 1);
         setCamSlots(expandedSlots);

@@ -79,7 +79,11 @@ function etiquetaLocalElegible(slotIdx, { cameraMeta = {}, slotStreams = {}, loc
   }
   const tracks = stream.getVideoTracks?.() || [];
   const hayPistaViva = tracks.some((t) => t && t.readyState === 'live');
-  if (!hayPistaViva) return null;
+  if (!hayPistaViva) {
+    // v3.4.3: si la pista no está viva (readquisición en curso o liberada),
+    // la etiqueta guardada en releasedLabels permite al motor adoptarla sin abortar.
+    return elegirEtiquetaFuente([releasedLabels?.[slotIdx], meta?.label, meta?.videoInfo?.label], meta?.deviceId);
+  }
   // Las MISMAS candidatas del emparejador de liberación (App.jsx):
   // etiqueta de la pista de vídeo primero, luego la etiqueta
   // guardada en la meta y luego la de videoInfo.

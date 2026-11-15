@@ -2331,7 +2331,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
         probe.stderr.on('data', (d) => { errBuf += d.toString(); });
         probe.on('close', () => res2(errBuf));
         probe.on('error', () => res2(errBuf));
-        setTimeout(() => { try { probe.kill(); } catch (e) {} res2(errBuf); }, 5000);
+        setTimeout(() => { try { probe.kill(); } catch (e) {} res2(errBuf); }, 30000);
       });
       const durMatch = probeOut.match(/Duration: (\d{2}):(\d{2}):(\d{2}\.\d{2})/);
       if (durMatch) totalSecs = parseInt(durMatch[1], 10) * 3600 + parseInt(durMatch[2], 10) * 60 + parseFloat(durMatch[3]);

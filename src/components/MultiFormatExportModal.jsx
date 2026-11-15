@@ -239,7 +239,7 @@ export default function MultiFormatExportModal({
     } catch (err) {
       if (!cancelRef.current) {
         console.error('Error al exportar formato:', err)
-        alert('Hubo un error al reencuadrar el video para ' + preset.label)
+        setClipNotice({ type: 'error', text: 'Hubo un error al reencuadrar el video para ' + preset.label })
       }
     } finally {
       setConvertingKey(null)
