@@ -1,0 +1,11 @@
+dist_electron
+node_modules
+electron
+scripts
+*.exe
+*.mp4
+*.webm
+*.mkv
+*.7z
+*.blockmap
+.git
