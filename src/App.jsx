@@ -1586,6 +1586,8 @@ function PodcastStudioApp() {
   const detenerGrabacionNativa = async () => {
     const bridge = window.electronAPI?.nativeEngine;
     if (!bridge) return;
+    if (nativeRecordPendingRef.current?.lanzando || isStartingRecording) return;
+    if (Date.now() - recordingStartTimeRef.current < 2000) return;
     cancelarPendientesNativos();
     nativeBusyRef.current = true;
     const seguirTransmitiendo = nativeFlagsRef.current.forStream;
@@ -4508,6 +4510,7 @@ function PodcastStudioApp() {
 
   const handleRecord = async () => {
     if (recordingStopPendingRef.current || isCancelingRecordingRef.current) return;
+    if (nativeRecordPendingRef.current || isStartingRecording) return;
     if (recordingStartPendingRef.current && !isRecordingRef.current) {
       if (Date.now() - recordingStartPendingTimeRef.current < 4000) {
         return;

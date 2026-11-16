@@ -2903,7 +2903,7 @@ function appendStreamLog(line) {
 // El instrumento NO cambia ningún comportamiento: ni gobernadores nuevos
 // ni toques al overlay; solo observa y anota.
 // ============================================================================
-const DIAG_PING_PREFIXES = new Set(['foco', 'muestra', 'prompter']);
+const DIAG_PING_PREFIXES = new Set(['foco', 'muestra', 'prompter', 'ranura']);
 let ventanaDiagStarted = false;
 let ventanaDiagHeartbeat = null;
 let ventanaDiagPingFlush = null;
