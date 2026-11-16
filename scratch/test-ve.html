@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><body><script>
+(async () => {
+  try {
+    const config = {
+      codec: 'avc1.640028',
+      width: 1920,
+      height: 1080,
+      bitrate: 10000000,
+      framerate: 30,
+      latencyMode: 'realtime',
+      avc: { format: 'annexb' },
+      hardwareAcceleration: 'prefer-hardware'
+    };
+    const res = await VideoEncoder.isConfigSupported(config);
+    console.log('RESULT_CONFIG:' + JSON.stringify(res));
+  } catch (err) {
+    console.log('ERROR_CONFIG:' + err.message);
+  }
+})();
+</script></body></html>

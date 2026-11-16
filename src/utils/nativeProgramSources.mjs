@@ -75,7 +75,17 @@ function etiquetaLocalElegible(slotIdx, { cameraMeta = {}, slotStreams = {}, loc
     // con la etiqueta guardada (clave para componer las subidas y los
     // reinicios de sesión sin «perder» la de programa). La etiqueta
     // guardada pasa por el mismo filtro: si fuera un GUID, no vale.
-    return elegirEtiquetaFuente([releasedLabels?.[slotIdx]], meta?.deviceId);
+    // v3.4.4: esta rama usa el MISMO juego de candidatas que las demás
+    // (liberada → meta.label → meta.videoInfo.label). Hasta la v3.4.3
+    // solo miraba el registro de liberadas: si en el instante del clic
+    // ese registro no estaba (readquisición ya resuelta con la entrada
+    // dada de baja, registro aún no creado o etiqueta no registrada),
+    // la ranura se juzgaba «sin cámara» aunque su identidad constara
+    // en la meta — y el arranque moría en la ventana sin llegar al
+    // motor ni dejar registro. Con el nombre de la PROPIA ranura el
+    // motor decide por nombre (su negativa PROGRAMA_NO_DISPONIBLE sí
+    // queda registrada); jamás se promueve a otra ranura.
+    return elegirEtiquetaFuente([releasedLabels?.[slotIdx], meta?.label, meta?.videoInfo?.label], meta?.deviceId);
   }
   const tracks = stream.getVideoTracks?.() || [];
   const hayPistaViva = tracks.some((t) => t && t.readyState === 'live');

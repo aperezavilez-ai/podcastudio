@@ -147,6 +147,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     start: (payload) => ipcRenderer.invoke('native-engine:start', payload),
     stop: () => ipcRenderer.invoke('native-engine:stop'),
     setPreviewText: (text) => ipcRenderer.invoke('native-engine:set-preview-text', { text: String(text ?? '') }),
+    logDiagnostic: (line) => ipcRenderer.send('native-engine:diagnostic', String(line ?? '')),
     onState: (cb) => { const h = (_e, s) => cb(s); ipcRenderer.on('native-engine-state', h); return () => ipcRenderer.removeListener('native-engine-state', h); },
   },
 });

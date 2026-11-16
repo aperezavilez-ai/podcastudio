@@ -1328,6 +1328,7 @@ function PodcastStudioApp() {
     if (pend.checkTimer) clearTimeout(pend.checkTimer);
     if (pend.timeoutTimer) clearTimeout(pend.timeoutTimer);
     nativeRecordPendingRef.current = null;
+    setIsStartingRecording(false);
     isRecordingRef.current = true;
     setIsRecording(true);
     recordingStartTimeRef.current = Date.now();
@@ -1361,6 +1362,7 @@ function PodcastStudioApp() {
       if (pend?.timeoutTimer) clearTimeout(pend.timeoutTimer);
       nativeRecordPendingRef.current = null;
       nativeFlagsRef.current = { ...nativeFlagsRef.current, forRecord: false };
+      setIsStartingRecording(false);
       setNativeNotice('');
       showToast(mensaje, 'error', 8000);
     }
@@ -1373,6 +1375,9 @@ function PodcastStudioApp() {
       if (pend?.timeoutTimer) clearTimeout(pend.timeoutTimer);
       ref.current = null;
     }
+    // v3.4.4: cancelar los pendientes también apaga el estado
+    // «iniciando» del botón de grabar (su guarda vive en esos refs).
+    setIsStartingRecording(false);
   };
 
   // Arma el arranque pendiente: sondea la fase REAL del motor (espejo
@@ -1453,6 +1458,20 @@ function PodcastStudioApp() {
   const prepararFuentesSesionNativa = () => {
     const comp = componerFuentesLocalesNativas();
     if (!comp.programa) {
+      // v3.4.4: el rechazo queda en el streaming.log con el estado de
+      // la composición. Hasta la v3.4.3 solo vivía en un aviso de 9 s
+      // en pantalla: el fallo del traspaso grabar→transmitir no dejó
+      // ni una línea en el registro y fue indiagnosticable desde él.
+      try {
+        const slotIdx = (activeCamRef.current || 1) - 1;
+        const streamP = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
+        const pistasP = streamP?.getVideoTracks?.() || [];
+        const detalle = `rechazo de arranque: la cámara de programa no compuso en la ventana. ranura=${slotIdx + 1}`
+          + ` meta.tipo=${cameraMetaRef.current?.[slotIdx]?.type || '—'} meta.etiqueta=${cameraMetaRef.current?.[slotIdx]?.label || '—'}`
+          + ` stream=${streamP ? 'sí' : 'no'} pistas=${pistasP.length ? pistasP.map((t) => t.readyState).join(',') : '—'}`
+          + ` liberada=${nativeReleasedCamsRef.current?.[slotIdx]?.label || '—'} faseMotor=${nativeStateRef.current?.phase || '—'}`;
+        window.electronAPI?.nativeEngine?.logDiagnostic?.(detalle);
+      } catch (e) {}
       return {
         errorPrograma: `La cámara de programa (CAM ${activeCamRef.current || 1}) no está disponible para el motor nativo: no tiene señal local conectada. La sesión no se inició y no se sustituyó otra cámara.`,
       };
@@ -1474,11 +1493,29 @@ function PodcastStudioApp() {
       showToast('La transmisión aún se está conectando: espera a que el motor la confirme para sumarle la grabación.', 'warning', 6000);
       return;
     }
+    // v3.4.4 — la guarda de arranque se arma AQUÍ, de forma síncrona,
+    // ANTES de cualquier espera: hasta la v3.4.3 el pendiente solo se
+    // armaba al final (tras la respuesta del motor), así que durante
+    // los segundos del arranque un segundo clic volvía a llamar al
+    // motor, que lo rechazaba con «Ya hay una sesión del motor nativo
+    // en curso» sin dejar línea en el registro. El botón además entra
+    // en «INICIANDO…» y se deshabilita (isStartingRecording solo
+    // servía a la cadena heredada). La guarda se libera en el finally
+    // si el arranque no llegó a armar el pendiente de confirmación
+    // (que la sustituye con su propio token).
+    const tokenLanzamiento = ++nativePendingSeqRef.current;
+    nativeRecordPendingRef.current = {
+      token: tokenLanzamiento, fasesOk: ['grabando', 'grabando-transmitiendo'],
+      conStream: subiendo, checkTimer: null, timeoutTimer: null, lanzando: true,
+    };
+    setIsStartingRecording(true);
     // v3.3.1 (defecto 4): la parada previa va ANTES de detener nada:
     // si la cámara de programa no está disponible como fuente local,
     // no se arranca ni se toca la sesión en curso.
     const prep = prepararFuentesSesionNativa();
     if (prep.errorPrograma) {
+      nativeRecordPendingRef.current = null;
+      setIsStartingRecording(false);
       setNativeNotice(prep.errorPrograma);
       showToast(prep.errorPrograma, 'error', 9000);
       return;
@@ -1533,6 +1570,16 @@ function PodcastStudioApp() {
       armarPendienteNativo('record', ['grabando', 'grabando-transmitiendo'], subiendo);
     } finally {
       nativeBusyRef.current = false;
+      // v3.4.4: si el pendiente sigue siendo el de lanzamiento, el
+      // arranque no se confirmó ni se armó (falló el start): se libera
+      // la guarda y el botón. Si armarPendienteNativo lo sustituyó
+      // (token distinto), la confirmación o el fallo declarado lo
+      // cierran — aquí no se toca.
+      const pendActual = nativeRecordPendingRef.current;
+      if (pendActual && pendActual.token === tokenLanzamiento && pendActual.lanzando) {
+        nativeRecordPendingRef.current = null;
+        setIsStartingRecording(false);
+      }
     }
   };
 
@@ -1599,6 +1646,8 @@ function PodcastStudioApp() {
     if (!bridge) return;
     const urls = (targets || []).map((t) => t.url).filter(Boolean);
     if (urls.length === 0) {
+      // v3.4.4: también registrado (antes, otro rechazo sin rastro).
+      try { window.electronAPI?.nativeEngine?.logDiagnostic?.('rechazo de arranque: transmisión sin destinos con URL válida.'); } catch (e) {}
       setNativeStreamError('Ningún destino tiene una URL válida.');
       return;
     }
@@ -1610,11 +1659,23 @@ function PodcastStudioApp() {
       setNativeStreamError('La grabación aún se está iniciando: espera a que el motor la confirme para sumarle la transmisión.');
       return;
     }
+    // v3.4.4 — misma guarda síncrona que en la grabación: un segundo
+    // clic de transmisión durante el arranque no vuelve a llamar al
+    // motor (su rechazo «Ya hay una sesión…» no deja registro). La
+    // guarda se libera en el finally si no la sustituye el pendiente
+    // de confirmación.
+    if (nativeStreamPendingRef.current || isStreamStartingRef.current) return;
+    const tokenLanzamientoStream = ++nativePendingSeqRef.current;
+    nativeStreamPendingRef.current = {
+      token: tokenLanzamientoStream, fasesOk: ['transmitiendo', 'grabando-transmitiendo'],
+      conStream: conGrabacion, checkTimer: null, timeoutTimer: null, lanzando: true,
+    };
     // v3.3.1 (defecto 4): parada previa ANTES de detener la grabación
     // en curso: sin cámara de programa disponible no se arranca ni se
     // sustituye, y la grabación en curso queda intacta.
     const prep = prepararFuentesSesionNativa();
     if (prep.errorPrograma) {
+      nativeStreamPendingRef.current = null;
       setNativeStreamError(prep.errorPrograma);
       setNativeNotice(prep.errorPrograma);
       showToast(prep.errorPrograma, 'error', 9000);
@@ -1688,6 +1749,14 @@ function PodcastStudioApp() {
       armarPendienteNativo('stream', ['transmitiendo', 'grabando-transmitiendo']);
     } finally {
       nativeBusyRef.current = false;
+      // v3.4.4: si el pendiente sigue siendo el de lanzamiento, el
+      // arranque no se armó (falló el start): se libera la guarda. Si
+      // armarPendienteNativo lo sustituyó (token distinto), la
+      // confirmación o el fallo declarado lo cierran.
+      const pendStreamActual = nativeStreamPendingRef.current;
+      if (pendStreamActual && pendStreamActual.token === tokenLanzamientoStream && pendStreamActual.lanzando) {
+        nativeStreamPendingRef.current = null;
+      }
     }
   };
 

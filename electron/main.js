@@ -3198,6 +3198,17 @@ ipcMain.handle('native-engine:set-preview-text', async (_event, payload) => {
     return { success: false, error: e.message };
   }
 });
+// v3.4.4 (autorizado por Luis el 2026-11-16; ÚNICO cambio en main.js en
+// esta versión): el renderer anuncia los rechazos de arranque de la
+// sesión nativa que ocurren ANTES de llamar al motor (p. ej. la cámara
+// de programa no compuso en la ventana) y quedan en el streaming.log.
+// Hasta la v3.4.3 esos rechazos solo vivían en un aviso de 9 s en
+// pantalla: el fallo del traspaso grabar→transmitir fue indiagnosticable
+// desde el registro. Una línea por aviso, saneada y acotada.
+ipcMain.on('native-engine:diagnostic', (_event, line) => {
+  const texto = String(line || '').replace(/\s+/g, ' ').trim().slice(0, 900);
+  if (texto) appendStreamLog(`[arranque-nativo] ${texto}`);
+});
 
 ipcMain.handle('start-streaming', async (_event, payload = {}) => {
   const targets = typeof payload === 'string'
