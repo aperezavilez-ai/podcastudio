@@ -9,38 +9,75 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("PodcaStudio")]
 [assembly: System.Reflection.AssemblyProduct("PodcaStudio")]
 [assembly: System.Reflection.AssemblyCompany("PodcaStudio")]
-[assembly: System.Reflection.AssemblyVersion("3.4.9.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.4.9.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("3.4.9.0")]
+[assembly: System.Reflection.AssemblyVersion("3.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.5.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("3.5.0.0")]
 [assembly: System.Reflection.AssemblyDescription("PodcaStudio - Estudio Profesional de Transmisi\u00F3n & Producci\u00F3n")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (C) 2026 PodcaStudio")]
 
 class Program
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     [STAThread]
     static void Main()
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-        string electronExe = Path.Combine(exeDir, "node_modules", "electron", "dist", "electron.exe");
-
-        if (!File.Exists(electronExe))
+        // Mutex global: garantiza que una sola instancia del lanzador se ejecute y previene bucles de apertura/cierre
+        bool createdNew;
+        using (Mutex mutex = new Mutex(true, "PodcaStudio_SingleInstance_Mutex_v350", out createdNew))
         {
-            MessageBox.Show(
-                "No se encontr\u00F3 electron.exe en:\n" + electronExe +
-                "\n\nAseg\u00FArese de haber ejecutado 'npm install' en la carpeta del proyecto.",
-                "PodcaStudio - Error de Archivo",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error
-            );
-            return;
-        }
+            if (!createdNew)
+            {
+                IntPtr existingHwnd = FindWindow(null, "PodcastStudio");
+                if (existingHwnd != IntPtr.Zero)
+                {
+                    ShowWindow(existingHwnd, 9);
+                    SetForegroundWindow(existingHwnd);
+                }
+                return;
+            }
 
-        // Mostrar Splash Screen nativo instantaneo con animacion
-        SplashForm splash = new SplashForm(exeDir, electronExe);
-        Application.Run(splash);
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            string electronExe = Path.Combine(exeDir, "node_modules", "electron", "dist", "electron.exe");
+
+            if (!File.Exists(electronExe))
+            {
+                MessageBox.Show(
+                    "No se encontró electron.exe en:\n" + electronExe +
+                    "\n\nAsegúrese de haber ejecutado 'npm install' en la carpeta del proyecto.",
+                    "PodcaStudio - Error de Archivo",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
+                return;
+            }
+
+            // Si la ventana principal ya está visible, enfocarla y salir limpiamente
+            IntPtr winHwnd = FindWindow(null, "PodcastStudio");
+            if (winHwnd != IntPtr.Zero && IsWindowVisible(winHwnd))
+            {
+                ShowWindow(winHwnd, 9);
+                SetForegroundWindow(winHwnd);
+                return;
+            }
+
+            // Mostrar Splash Screen nativo instantaneo con animacion
+            SplashForm splash = new SplashForm(exeDir, electronExe);
+            Application.Run(splash);
+        }
     }
 }
 
@@ -115,25 +152,6 @@ public class SplashForm : Form
         {
             try
             {
-                // Limpiar procesos huérfanos previos de forma inmediata sin esperas bloqueantes (<10ms)
-                try
-                {
-                    Process currentProc = Process.GetCurrentProcess();
-                    foreach (Process p in Process.GetProcessesByName("PodcastStudio"))
-                    {
-                        if (p.Id != currentProc.Id) { try { p.Kill(); } catch {} }
-                    }
-                    foreach (Process p in Process.GetProcessesByName("electron"))
-                    {
-                        try { p.Kill(); } catch {}
-                    }
-                    foreach (Process p in Process.GetProcessesByName("ffmpeg"))
-                    {
-                        try { p.Kill(); } catch {}
-                    }
-                }
-                catch {}
-
                 UpdateStatus("Cargando componentes del estudio...");
 
                 ProcessStartInfo psi = new ProcessStartInfo();

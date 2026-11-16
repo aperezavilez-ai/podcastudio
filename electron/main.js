@@ -229,8 +229,8 @@ function createWindow() {
       if (!mainWindow.isVisible()) {
         mainWindow.maximize();
         mainWindow.show();
+        mainWindow.focus();
       }
-      mainWindow.focus();
       try {
         fs.writeFileSync(readySignalPath, '1', 'utf8');
       } catch (e) {}
@@ -251,16 +251,6 @@ function createWindow() {
   mainWindow.webContents.once('did-finish-load', () => {
     console.log('[Main] did-finish-load fired');
     showWindowSafely();
-    // Autoprueba automática del Motor PodcastStudio (v3.0.0): a los
-    // 2,5 s de cargar la UI, solo si no hay streaming ni grabación en
-    // curso. Un fallo de la autoprueba jamás debe romper el arranque.
-    setTimeout(() => {
-      try {
-        if (!streamingSessionActive && !currentRecordingPath) {
-          programCore.runSelfTest({ durationMs: 3000 }).catch(() => {});
-        }
-      } catch (e) {}
-    }, 2500);
   });
 
   // Temporizador de respaldo garantizado ultra-rápido por si no disparan los eventos

@@ -1,4 +1,4 @@
-﻿import React from 'react'
+import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './index.css'
 
@@ -32,8 +32,11 @@ const isRemoteCam =
     (search.includes('room=') && !search.includes('master_studio'))
   );
 
+let hasSentReady = false;
 function sendSignalReady() {
+  if (hasSentReady) return;
   if (typeof window !== 'undefined' && window.api?.signalReady) {
+    hasSentReady = true;
     try {
       window.api.signalReady();
       console.log('[Main.jsx] signalReady sent');
@@ -41,18 +44,6 @@ function sendSignalReady() {
       console.warn('[Main.jsx] signalReady failed:', e);
     }
   }
-}
-
-function ensureSignalReady() {
-  sendSignalReady();
-  const interval = setInterval(() => {
-    if (typeof window !== 'undefined' && window.api?.signalReady) {
-      sendSignalReady();
-    } else {
-      clearInterval(interval);
-    }
-  }, 500);
-  setTimeout(() => clearInterval(interval), 10000);
 }
 
 const root = ReactDOM.createRoot(document.getElementById('root'));
@@ -64,11 +55,12 @@ root.render(
   </React.StrictMode>,
 );
 
-// Notificar a Electron que la UI estÃ¡ 100% montada
+// Notificar a Electron que la UI está 100% montada
 if (typeof window !== 'undefined') {
-  sendSignalReady();
-  requestAnimationFrame(sendSignalReady);
-  ensureSignalReady();
+  requestAnimationFrame(() => {
+    sendSignalReady();
+    setTimeout(sendSignalReady, 300);
+  });
 }
 
 window.addEventListener('error', (e) => {

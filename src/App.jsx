@@ -2016,7 +2016,7 @@ function PodcastStudioApp() {
         } else {
           // Sin deviceId guardado: reapertura directa con el
           // getUserMedia con timeout existente (respaldo declarado).
-          getUserMediaWithTimeout({ video: true, audio: false }).then((stream) => {
+          getUserMediaWithTimeout({ video: true, audio: false }, 2800).then((stream) => {
             if (!stream) { restaurarRegistro('el respaldo no entregó señal'); return; }
             // Re-chequeo EN EL MOMENTO de escribir (v3.3.4): durante
             // la espera asíncrona alguien pudo ocupar el destino
