@@ -274,9 +274,9 @@ export const RENDER_WORKER_SOURCE = `
 // gobernador y sigue grabando/transmitiendo igual con la ventana sin foco.
 export const RENDER_MAINTENANCE_INTERVAL_MS = 500;
 
-export function compositionMode({ outputActive, visible, focused }) {
-  if (outputActive) return 'full';
-  return visible && focused ? 'full' : 'maintenance';
+export function compositionMode({ outputActive, visible, focused } = {}) {
+  // Arquitectura OBS Studio: composición continua 30fps sin degradación al cambiar de ventana
+  return 'full';
 }
 
 export function compositionTickDecision({ now, lastRenderAt, mode }) {

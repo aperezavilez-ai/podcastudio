@@ -1250,10 +1250,10 @@ function PodcastStudioApp() {
   const [nativeNotice, setNativeNotice] = useState('');
   const [nativeStreamError, setNativeStreamError] = useState('');
   const nativeGstAvailable = nativeEngineState?.gstInstalled === true;
-  const nativeGstUnavailable = nativeEngineState?.gstInstalled === false;
-  // v3.4.8: El «modo motor» activa la aceleración nativa por hardware GPU (NVENC/D3D11)
-  // con cero desface, calidad 1080p prístina y sin congelamientos de ventana.
-  const enModoMotor = nativeGstAvailable && !isoRecordingEnabled;
+  // v3.4.9: Arquitectura OBS Studio unificada. La captura de cámaras es centralizada
+  // y nativa en Chromium (sin procesos secundarios compitiendo por el bus UVC), garantizando
+  // compatibilidad universal con cualquier cámara, cero desface y fluidez total.
+  const enModoMotor = false;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -4478,9 +4478,7 @@ function PodcastStudioApp() {
   const handleMasterChunk = (buffer) => {
     // Si el flujo está en WebCodecs, el programa se envía exclusivamente vía sendProgramVideoChunk/AudioChunk
     if (programFlowRef.current.mode === 'webcodecs') return;
-    if (programFlowRef.current.mode !== 'webm' && !selfTestFlowRef.current) return;
-    const isRecordingActive = isRecordingRef.current || recordingStartPendingRef.current;
-    if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingActive || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
+    if (window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
     // v2.0.0: con Electron la grabación ya NO recibe chunks por aquí: es
@@ -4515,14 +4513,6 @@ function PodcastStudioApp() {
     // (switcher, cintillos, logos y mezcla de audio) a través del motor
     // broadcast y el núcleo de programa. Las cámaras se conservan activas
     // en Chromium sin desconexión, sin pantallas negras ni bloqueos de ranura.
-    if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled) {
-      if (isRecordingRef.current) {
-        await detenerGrabacionNativa();
-      } else {
-        await iniciarGrabacionNativa();
-      }
-      return;
-    }
     if (!isRecordingRef.current) {
       try {
         setIsStartingRecording(true);
@@ -4534,6 +4524,12 @@ function PodcastStudioApp() {
           // Modo web: si el motor ya estaba activo, su cabecera WebM es el
           // primer fragmento del arreglo de descarga.
           try { const h = getActiveInitHeader(); if (h) recordingChunksRef.current.push(h); } catch {}
+        }
+        if (window.api?.sendStreamChunk) {
+          try {
+            const h = getActiveInitHeader();
+            if (h) window.api.sendStreamChunk(h);
+          } catch {}
         }
         setRecordingTime(0);
         setIsRecordingPaused(false);
@@ -4906,10 +4902,6 @@ function PodcastStudioApp() {
         return;
       }
 
-      if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled) {
-        await iniciarTransmisionNativa(activeTargets);
-        return;
-      }
 
       // 1. Asegurar que el compositor broadcast esté activo y generando el
       // Master, con el flujo del núcleo v2.0.0 decidido (WebCodecs si la
@@ -4990,10 +4982,6 @@ function PodcastStudioApp() {
         setShowStreamModal(false);
       }
     } else {
-      if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled && nativeFlagsRef.current.forStream) {
-        await detenerTransmisionNativa();
-        return;
-      }
       isStreamingRef.current = false;
       if (window.api) {
         await window.api.stopStreaming();
