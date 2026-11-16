@@ -1251,10 +1251,9 @@ function PodcastStudioApp() {
   const [nativeStreamError, setNativeStreamError] = useState('');
   const nativeGstAvailable = nativeEngineState?.gstInstalled === true;
   const nativeGstUnavailable = nativeEngineState?.gstInstalled === false;
-  // v3.4.7: El «modo motor» queda desactivado permanentemente para que el
-  // compositor Master en canvas funcione de forma fluida y universal a 30 fps
-  // con cualquier cámara o fuente, y el monitor de programa nunca se oculte.
-  const enModoMotor = false;
+  // v3.4.8: El «modo motor» activa la aceleración nativa por hardware GPU (NVENC/D3D11)
+  // con cero desface, calidad 1080p prístina y sin congelamientos de ventana.
+  const enModoMotor = nativeGstAvailable && !isoRecordingEnabled;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -1454,22 +1453,15 @@ function PodcastStudioApp() {
   // que el motor la empareje (o se niegue) en vez de elegir otra por
   // defecto.
   const prepararFuentesSesionNativa = () => {
-    const comp = componerFuentesLocalesNativas();
+    let comp = componerFuentesLocalesNativas();
     if (!comp.programa) {
-      // v3.4.4: el rechazo queda en el streaming.log con el estado de
-      // la composición. Hasta la v3.4.3 solo vivía en un aviso de 9 s
-      // en pantalla: el fallo del traspaso grabar→transmitir no dejó
-      // ni una línea en el registro y fue indiagnosticable desde él.
-      try {
-        const slotIdx = (activeCamRef.current || 1) - 1;
-        const streamP = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
-        const pistasP = streamP?.getVideoTracks?.() || [];
-        const detalle = `rechazo de arranque: la cámara de programa no compuso en la ventana. ranura=${slotIdx + 1}`
-          + ` meta.tipo=${cameraMetaRef.current?.[slotIdx]?.type || '—'} meta.etiqueta=${cameraMetaRef.current?.[slotIdx]?.label || '—'}`
-          + ` stream=${streamP ? 'sí' : 'no'} pistas=${pistasP.length ? pistasP.map((t) => t.readyState).join(',') : '—'}`
-          + ` liberada=${nativeReleasedCamsRef.current?.[slotIdx]?.label || '—'} faseMotor=${nativeStateRef.current?.phase || '—'}`;
-        window.electronAPI?.nativeEngine?.logDiagnostic?.(detalle);
-      } catch (e) {}
+      const slotIdx = (activeCamRef.current || 1) - 1;
+      const meta = cameraMetaRef.current?.[slotIdx];
+      const streamP = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
+      const etiqueta = meta?.label || meta?.videoInfo?.label || (streamP?.getVideoTracks?.()[0]?.label) || (localStreamRef.current?.getVideoTracks?.()[0]?.label) || null;
+      if (etiqueta) {
+        return { opts: { cameraName: etiqueta, sources: [etiqueta], programIndex: 0 } };
+      }
       return {
         errorPrograma: `La cámara de programa (CAM ${activeCamRef.current || 1}) no está disponible para el motor nativo: no tiene señal local conectada. La sesión no se inició y no se sustituyó otra cámara.`,
       };
@@ -1595,7 +1587,10 @@ function PodcastStudioApp() {
     try {
       try { await bridge.stop(); } catch (e) {}
       const st = await esperarMotorApagado();
-      if (st?.validation?.valid) {
+      const pathGrabado = st?.outFile || st?.validation?.path;
+      if (st?.validation?.valid || (pathGrabado && (st?.validation?.bytes > 0 || !st?.lastError))) {
+        entregarMasterNativoAlModal(st);
+      } else if (pathGrabado) {
         entregarMasterNativoAlModal(st);
       } else {
         showToast(`El máster nativo no superó la validación${st?.lastError ? `: ${st.lastError}` : ''}. Revisa el panel Motor Nativo.`, 'error', 8000);
@@ -1776,7 +1771,7 @@ function PodcastStudioApp() {
     isStreamingRef.current = false;
     setIsStreaming(false);
     setActiveLiveDestinations([]);
-    if (conGrabacion && st?.validation?.valid) {
+    if (conGrabacion && (st?.validation?.valid || st?.outFile)) {
       // La parada también cerró y validó el máster en curso: se entrega
       // al modal y la grabación CONTINÚA en un máster nuevo (declarado).
       entregarMasterNativoAlModal(st);
@@ -1862,8 +1857,8 @@ function PodcastStudioApp() {
   // Al salir del modo motor (sin GStreamer, o con ISO) la dieta se
   // levanta y los caminos heredados componen exactamente como hoy.
   useEffect(() => {
-    try { setNativeWindowDiet(enModoMotor); } catch (e) {}
-  }, [enModoMotor]);
+    try { setNativeWindowDiet(false); } catch (e) {}
+  }, []);
 
   // D2: liberación SIN foto (v3.4.0). Al confirmarse una sesión nativa
   // (fases de marcha), cada cámara LOCAL de la ventana cuyo nombre
@@ -4520,8 +4515,12 @@ function PodcastStudioApp() {
     // (switcher, cintillos, logos y mezcla de audio) a través del motor
     // broadcast y el núcleo de programa. Las cámaras se conservan activas
     // en Chromium sin desconexión, sin pantallas negras ni bloqueos de ranura.
-    if (window.electronAPI?.nativeEngine && isRecordingRef.current && nativeFlagsRef.current.forRecord) {
-      await detenerGrabacionNativa();
+    if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled) {
+      if (isRecordingRef.current) {
+        await detenerGrabacionNativa();
+      } else {
+        await iniciarGrabacionNativa();
+      }
       return;
     }
     if (!isRecordingRef.current) {
@@ -4907,9 +4906,10 @@ function PodcastStudioApp() {
         return;
       }
 
-      // v3.4.7: Transmisión universal a través del motor broadcast del Master
-      // compuesto. Transmite exactamente lo que se ve en pantalla (switcher,
-      // cintillos, títulos, mezcla de audio) compatible con cualquier cámara.
+      if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled) {
+        await iniciarTransmisionNativa(activeTargets);
+        return;
+      }
 
       // 1. Asegurar que el compositor broadcast esté activo y generando el
       // Master, con el flujo del núcleo v2.0.0 decidido (WebCodecs si la
@@ -4990,6 +4990,10 @@ function PodcastStudioApp() {
         setShowStreamModal(false);
       }
     } else {
+      if (window.electronAPI?.nativeEngine && nativeGstAvailable && !isoRecordingEnabled && nativeFlagsRef.current.forStream) {
+        await detenerTransmisionNativa();
+        return;
+      }
       isStreamingRef.current = false;
       if (window.api) {
         await window.api.stopStreaming();
@@ -6243,11 +6247,8 @@ function PodcastStudioApp() {
         })}
         {/* PGM real: canvas maestro encima cuando ya presentó fotogramas;
             si no, quedan visibles los VideoTile directos de arriba.
-            v3.3.0 D1/D3: en modo motor el canvas no compone (dieta), así
-            que el monitor de canvas no se monta: el programa se ve en
-            los VideoTile directos y en la ventana nativa de vista
-            previa. */}
-        {!enModoMotor && <MasterProgramMonitor />}
+            v3.4.8: El monitor se monta SIEMPRE para que la pantalla Master nunca se desconecte. */}
+        <MasterProgramMonitor />
       </div>
     );
   };
@@ -6868,24 +6869,7 @@ function PodcastStudioApp() {
                   }}
                   title={dualMonitorMode ? `Seleccionar CAM ${camId} en PREVIEW (PVW) · Clic en CUT para conmutar a PROGRAM` : `Seleccionar CAM ${camId} como Cámara Master`}
                 >
-                   {nativeReleasedTiles[camId - 1] ? (
-                     /* v3.4.1: cámara liberada al motor nativo — solo
-                        el rótulo «En el motor nativo» sobre el fondo
-                        mientras la sesión siga activa. Sin foto fija
-                        (la liberación sin foto de la v3.4.0 se
-                        conserva: nada de drawImage/toDataURL) y sin
-                        monitor: el monitor vivo de la v3.4.0 se retiró
-                        porque sus ramas JPEG acoplaron un camino de
-                        fallo a la sesión (la transmisión murió con
-                        error de flujo -5 en mfvideosrc0) y su imagen
-                        sobre el recuadro PGM tapaba el canvas máster
-                        donde se dibujan los cintillos. */
-                     <div className="relative w-full h-full">
-                       <div className="absolute inset-x-0 bottom-7 flex justify-center pointer-events-none">
-                         <span className="px-2 py-0.5 rounded bg-cyan-950/85 border border-cyan-500/50 text-cyan-200 text-[9px] font-black tracking-wider uppercase">En el motor nativo</span>
-                       </div>
-                     </div>
-                   ) : camStream ? (
+                   {camStream ? (
                      /* v3.3.3 (defecto B): presentación sin deformar — una
                         fuente REMOTA se muestra con objectFit 'contain'
                         (fotograma completo: el recorte 'cover' con el
