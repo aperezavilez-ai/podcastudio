@@ -1251,12 +1251,10 @@ function PodcastStudioApp() {
   const [nativeStreamError, setNativeStreamError] = useState('');
   const nativeGstAvailable = nativeEngineState?.gstInstalled === true;
   const nativeGstUnavailable = nativeEngineState?.gstInstalled === false;
-  // v3.3.0: «modo motor» — la condición vigente que ya elige la cadena
-  // nativa en los botones: GStreamer presente y sin grabación ISO (con
-  // ISO manda la cadena heredada). Gobierna la dieta de la ventana (D1),
-  // y el monitor de programa. (La banda D3 bajo el programa se eliminó
-  // en la v3.3.2 por orden de Luis: el recuadro máster queda limpio.)
-  const enModoMotor = nativeGstAvailable && !isoRecordingEnabled;
+  // v3.4.7: El «modo motor» queda desactivado permanentemente para que el
+  // compositor Master en canvas funcione de forma fluida y universal a 30 fps
+  // con cualquier cámara o fuente, y el monitor de programa nunca se oculte.
+  const enModoMotor = false;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -1903,10 +1901,10 @@ function PodcastStudioApp() {
   const reacquireAttemptsRef = useRef({});
 
   useEffect(() => {
-    const st = nativeEngineState;
-    if (!st) return undefined;
-    const phase = st.phase;
-    const FASES_MARCHA_NATIVAS = ['vista-previa', 'grabando', 'transmitiendo', 'grabando-transmitiendo'];
+    // v3.4.7: Desactivado permanentemente. Las cámaras NUNCA se liberan ni se apagan.
+    // Todas las cámaras (USB, WiFi, celulares remotos) se conservan 100% activas y
+    // estables en su ranura original sin pantallas negras ni rótulos de error.
+    return undefined;
 
     const readquirirLiberadas = () => {
       const todasEntradas = Object.entries(nativeReleasedCamsRef.current);
@@ -4363,17 +4361,11 @@ function PodcastStudioApp() {
   //  - 'webm': el MediaRecorder histórico del motor (VP8) alimenta el
   //    núcleo, que transcodifica UNA vez (h264_mf primero) y reparte.
   //  - Sin Electron ('web'): chunks en memoria para descarga, como antes.
-  const programFlowRef = useRef({ mode: null, pump: null, audioRecorder: null });
+  const programFlowRef = useRef({ mode: 'webm', pump: null, audioRecorder: null });
 
   const decideProgramFlowMode = async () => {
     if (!window.api) return 'web';
-    if (programFlowRef.current.mode) return programFlowRef.current.mode;
-    try {
-      const support = await probeProgramEncoderSupport(programProfileId);
-      return support.supported ? 'webcodecs' : 'webm';
-    } catch {
-      return 'webm';
-    }
+    return 'webm';
   };
 
   // v3.0.1: el modo EFECTIVO del flujo (tras el posible volteo a WebM)
@@ -4915,17 +4907,9 @@ function PodcastStudioApp() {
         return;
       }
 
-      // HITO 3 (v3.2.0): con GStreamer disponible, la transmisión la
-      // hace el MOTOR NATIVO con las URL que YA compuso
-      // buildStreamDestinations (servidor+clave una sola vez). Si el
-      // motor no está, aviso visible y cadena anterior.
-      if (window.api && nativeGstAvailable) {
-        await iniciarTransmisionNativa(activeTargets);
-        return;
-      }
-      if (window.api && nativeGstUnavailable) {
-        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
-      }
+      // v3.4.7: Transmisión universal a través del motor broadcast del Master
+      // compuesto. Transmite exactamente lo que se ve en pantalla (switcher,
+      // cintillos, títulos, mezcla de audio) compatible con cualquier cámara.
 
       // 1. Asegurar que el compositor broadcast esté activo y generando el
       // Master, con el flujo del núcleo v2.0.0 decidido (WebCodecs si la
@@ -4968,30 +4952,11 @@ function PodcastStudioApp() {
       if (window.api) {
         isStreamStartingRef.current = true;
         setIsStreamStarting(true);
-        let nativeStarted = false;
-
-        // FASE 4: Iniciar emisión directa con codificación por hardware si está habilitado
-        if (isNativeEngineEnabled() && window.api.nativeEngine) {
-          try {
-            const nativeRes = await startNativeEngineBroadcast(activeTargets, getNativeEngineConfig());
-            if (nativeRes?.success) {
-              nativeStarted = true;
-            } else if (!FEATURE_FLAGS.NATIVE_ENGINE_FALLBACK) {
-              throw new Error(nativeRes?.error || 'Error iniciando motor nativo');
-            }
-          } catch (neErr) {
-            logger.warn('[handleStream] Fallback automático a pipeline v1.3.2:', neErr);
-          }
-        }
-
         try {
-          let res = { success: true };
-          if (!nativeStarted) {
-            res = await window.api.startStreaming({
-              destinations: activeTargets,
-            });
-          }
-          if (res.success || nativeStarted) {
+          const res = await window.api.startStreaming({
+            destinations: activeTargets,
+          });
+          if (res.success) {
             isStreamStartingRef.current = false;
             isStreamingRef.current = true;
             setIsStreamStarting(false);
@@ -5007,8 +4972,6 @@ function PodcastStudioApp() {
             setIsStreamStarting(false);
             setIsStreaming(false);
             if (!isRecordingRef.current) { await stopBroadcastEngine(); stopProgramFlow(); }
-            // D-ui: userMessage del payload (kind 'url') manda sobre el
-            // texto genérico y sobre el «Server error» crudo del destino.
             const friendlyStreamError = res.userMessage || (Array.isArray(res.failures) ? res.failures.map(f => f?.userMessage).find(Boolean) : null);
             showToast(friendlyStreamError || ('No se pudo conectar con el servidor de transmisión.\n' + (res.error || 'Verifica que la transmisión esté activa en la plataforma y revisa la clave y la URL.')), 'error', 7000);
           }
@@ -5027,15 +4990,8 @@ function PodcastStudioApp() {
         setShowStreamModal(false);
       }
     } else {
-      // HITO 3: si la transmisión en curso es del motor nativo, la
-      // detiene el motor (y la grabación combinada se gobierna ahí).
-      if (nativeFlagsRef.current.forStream) {
-        await detenerTransmisionNativa();
-        return;
-      }
       isStreamingRef.current = false;
       if (window.api) {
-        await stopNativeEngineBroadcast();
         await window.api.stopStreaming();
       }
       setIsStreaming(false);
