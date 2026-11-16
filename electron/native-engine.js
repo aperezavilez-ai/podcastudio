@@ -792,6 +792,9 @@ function createNativeEngine(deps) {
   // sondea el tramo cada 600 ms: sin esta bandera el registro se
   // inundaría con la misma declaración).
   let noOpTextoEnSesionDeclarado = false;
+  let cachedVideoDevices = null;
+  let cachedAudioDevices = null;
+  let cacheTimestamp = 0;
 
   function emitir() {
     try { onState({ ...state, logTail: [...state.logTail] }); } catch (e) {}
@@ -832,6 +835,7 @@ function createNativeEngine(deps) {
       const temporizador = setTimeout(() => {
         if (cerrado) return;
         cerrado = true;
+        matarProceso(proc);
         try { proc.kill('SIGKILL'); } catch (e) {}
         resolve({ code: -1, stdout, stderr, error: `Tiempo agotado (${timeoutMs} ms).` });
       }, timeoutMs);
@@ -1253,13 +1257,23 @@ function createNativeEngine(deps) {
     fijar({ gstInstalled: true });
     log(`Herramientas GStreamer: ${tools.launch}`);
 
-    // 2) Enumeración de cámaras (tiempo límite 15 s).
-    const rMon = await ejecutar(tools.monitor, ['Video/Source'], 15000);
-    if (rMon.error && !rMon.stdout) {
-      fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${rMon.error}` });
-      return { success: false, error: `gst-device-monitor-1.0 falló: ${rMon.error}` };
+    // 2) Enumeración de cámaras (tiempo límite 30 s o caché).
+    let dispositivos = [];
+    if (cachedVideoDevices && (Date.now() - cacheTimestamp < 300000)) {
+      dispositivos = cachedVideoDevices;
+    } else {
+      const rMon = await ejecutar(tools.monitor, ['Video/Source'], 30000);
+      dispositivos = parseDeviceMonitorOutput(rMon.stdout || '');
+      if (dispositivos.length > 0) {
+        cachedVideoDevices = dispositivos;
+        cacheTimestamp = Date.now();
+      } else if (cachedVideoDevices) {
+        dispositivos = cachedVideoDevices;
+      } else if (rMon.error && !rMon.stdout) {
+        fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${rMon.error}` });
+        return { success: false, error: `gst-device-monitor-1.0 falló: ${rMon.error}` };
+      }
     }
-    const dispositivos = parseDeviceMonitorOutput(rMon.stdout || '');
     if (dispositivos.length === 0) {
       fijar({ phase: 'error', lastError: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' });
       log('gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.');
@@ -1402,8 +1416,15 @@ function createNativeEngine(deps) {
     let audioDeviceId = null;
     let audioDeviceInfo = { name: null, matched: false };
     if (withAudio) {
-      const rAud = await ejecutar(tools.monitor, ['Audio/Source'], 15000);
-      const dispositivosAudio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
+      let dispositivosAudio = [];
+      if (cachedAudioDevices && (Date.now() - cacheTimestamp < 300000)) {
+        dispositivosAudio = cachedAudioDevices;
+      } else {
+        const rAud = await ejecutar(tools.monitor, ['Audio/Source'], 30000);
+        dispositivosAudio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
+        if (dispositivosAudio.length > 0) cachedAudioDevices = dispositivosAudio;
+        else if (cachedAudioDevices) dispositivosAudio = cachedAudioDevices;
+      }
       const eleccionAudio = chooseAudioDevice(dispositivosAudio, device.name);
       if (eleccionAudio.matched && eleccionAudio.device) {
         const idDisp = eleccionAudio.device.deviceId || eleccionAudio.device.devicePath || null;
