@@ -4492,7 +4492,8 @@ function PodcastStudioApp() {
     // Si el flujo está en WebCodecs, el programa se envía exclusivamente vía sendProgramVideoChunk/AudioChunk
     if (programFlowRef.current.mode === 'webcodecs') return;
     if (programFlowRef.current.mode !== 'webm' && !selfTestFlowRef.current) return;
-    if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
+    const isRecordingActive = isRecordingRef.current || recordingStartPendingRef.current;
+    if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingActive || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
     // v2.0.0: con Electron la grabación ya NO recibe chunks por aquí: es
@@ -4523,25 +4524,13 @@ function PodcastStudioApp() {
       dispatchRemoteCommand('TOGGLE_RECORD');
       return;
     }
-    // HITO 3 (v3.2.0): con GStreamer disponible, el botón gobierna el
-    // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
-    // grabación ISO activa manda la cadena anterior, que es la que sabe
-    // grabar por cámara (declarado en el LEEME del hito).
-    // v3.4.2: restaurado el gobierno nativo del botón (fc014aa lo había
-    // desviado a la cadena heredada, cuyo flujo nunca llega al núcleo:
-    // la grabación moría sin rangos; ver LEEME-v342).
-    if (window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
-      if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
-        await detenerGrabacionNativa();
-        return;
-      }
-      if (!isRecordingRef.current && nativeGstAvailable) {
-        await iniciarGrabacionNativa();
-        return;
-      }
-      if (!isRecordingRef.current && nativeGstUnavailable) {
-        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
-      }
+    // v3.4.6: La grabación Master graba la salida compuesta de programa
+    // (switcher, cintillos, logos y mezcla de audio) a través del motor
+    // broadcast y el núcleo de programa. Las cámaras se conservan activas
+    // en Chromium sin desconexión, sin pantallas negras ni bloqueos de ranura.
+    if (window.electronAPI?.nativeEngine && isRecordingRef.current && nativeFlagsRef.current.forRecord) {
+      await detenerGrabacionNativa();
+      return;
     }
     if (!isRecordingRef.current) {
       try {
