@@ -6,6 +6,7 @@ import App from './App.jsx'
 import RemoteCam from './pages/RemoteCam.jsx'
 import StudioRemoteControl from './pages/StudioRemoteControl.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
+import WebAccessGate from './components/WebAccessGate.jsx'
 
 // DetecciÃ³n de entorno Electron Master vs Navegador MÃ³vil/Tablet
 const hasElectronApi = typeof window !== 'undefined' && Boolean(window.api);
@@ -59,7 +60,7 @@ const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      {isRemoteCam ? <RemoteCam /> : isStudioRemote ? <StudioRemoteControl /> : <App />}
+      {isRemoteCam ? <RemoteCam /> : isStudioRemote ? <StudioRemoteControl /> : <WebAccessGate><App /></WebAccessGate>}
     </ErrorBoundary>
   </React.StrictMode>,
 );

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PodcastStudio — Tu estudio de podcast en vivo</title>
+<meta name="description" content="PodcastStudio: estudio de podcast en vivo. Graba y transmite con motor nativo, multicámara 1080p–4K, teleprompter, cintillos y mando desde iPad.">
+<link rel="icon" type="image/png" href="/icon.png">
+<style>
+  :root {
+    --bg: #0a0a0a;
+    --panel: #131316;
+    --panel-2: #1a1a1f;
+    --line: #26262c;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --red: #e63329;
+    --orange: #f97316;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.55;
+  }
+  a { color: inherit; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  header.site {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 0;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 1.25rem; letter-spacing: .2px; }
+  .brand .dot {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    background: linear-gradient(135deg, var(--orange), var(--red));
+    display: flex; align-items: center; justify-content: center; font-size: 1rem;
+  }
+  .brand span em { font-style: normal; color: var(--orange); }
+  header.site nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: .95rem; }
+  header.site nav a:hover { color: var(--text); }
+
+  .hero { text-align: center; padding: 72px 0 60px; }
+  .hero .kicker {
+    display: inline-block; font-size: .8rem; font-weight: 700; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--orange);
+    border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; margin-bottom: 22px;
+    background: var(--panel);
+  }
+  .hero h1 { font-size: clamp(2.4rem, 6vw, 4rem); line-height: 1.08; font-weight: 900; }
+  .hero h1 .grad {
+    background: linear-gradient(90deg, var(--orange), var(--red));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero p.lead {
+    color: var(--muted); font-size: clamp(1.05rem, 2.4vw, 1.3rem);
+    max-width: 680px; margin: 22px auto 0;
+  }
+  .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 36px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 14px 26px; border-radius: 12px; font-weight: 700; font-size: 1rem;
+    text-decoration: none; border: 1px solid transparent; cursor: pointer;
+    transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn-primary { background: linear-gradient(90deg, var(--orange), var(--red)); color: #fff; box-shadow: 0 8px 24px rgba(230, 51, 41, .28); }
+  .btn-ghost { background: var(--panel-2); border-color: var(--line); color: var(--text); }
+  .btn-ghost:hover { border-color: #3a3a42; }
+  .ver-win { display: block; margin-top: 12px; color: var(--muted); font-size: .9rem; min-height: 1.2em; }
+
+  section.block { padding: 56px 0; }
+  section.block h2 { font-size: clamp(1.6rem, 4vw, 2.2rem); font-weight: 850; text-align: center; }
+  section.block p.sub { color: var(--muted); text-align: center; max-width: 620px; margin: 12px auto 0; }
+  .grid {
+    display: grid; gap: 16px; margin-top: 36px;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px;
+  }
+  .card .ico { font-size: 1.5rem; margin-bottom: 10px; }
+  .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+  .card p { color: var(--muted); font-size: .94rem; }
+
+  .download-box {
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line); border-radius: 20px;
+    padding: 40px 28px; text-align: center;
+  }
+  footer.site {
+    border-top: 1px solid var(--line); color: var(--muted);
+    padding: 28px 0 40px; text-align: center; font-size: .9rem; margin-top: 24px;
+  }
+  @media (max-width: 560px) {
+    header.site nav { display: none; }
+    .hero { padding: 48px 0 40px; }
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="site">
+      <div class="brand"><span class="dot">🎙️</span><span>Podcast<em>Studio</em></span></div>
+      <nav>
+        <a href="#capacidades">Capacidades</a>
+        <a href="#descargar">Descargar</a>
+        <a href="/index.html">Usar en la Web</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <span class="kicker">Estudio de podcast en vivo</span>
+        <h1>Graba y transmite como <span class="grad">un estudio profesional</span></h1>
+        <p class="lead">PodcastStudio es tu estudio de podcast en vivo: graba y transmite con motor nativo, multicámara de 1080p a 4K, teleprompter, cintillos y mezcla de audio en tiempo real.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="/index.html">▶ Usar en la Web</a>
+          <a class="btn btn-ghost btn-win" id="btn-descargar" href="https://github.com/aperezavilez-ai/podcastudio/releases/latest">⬇ Descargar para Windows</a>
+        </div>
+        <span class="ver-win" id="version-win"></span>
+      </section>
+
+      <section class="block" id="capacidades">
+        <h2>Capacidades</h2>
+        <p class="sub">Todo lo que necesitas para producir tu programa en vivo, en una sola aplicación.</p>
+        <div class="grid">
+          <div class="card">
+            <div class="ico">⚙️</div>
+            <h3>Motor nativo</h3>
+            <p>Grabación y transmisión con motor nativo en Windows: la señal no pasa por el navegador y el máster sale limpio.</p>
+          </div>
+          <div class="card">
+            <div class="ico">🎥</div>
+            <h3>Hasta 12 cámaras</h3>
+            <p>Cámaras USB y cámaras remotas que entran por enlace desde cualquier teléfono, cada una en su ranura.</p>
+          </div>
+          <div class="card">
+            <div class="ico">📜</div>
+            <h3>Teleprompter</h3>
+            <p>Tu guion sobre la cámara máster, visible solo para ti: nunca entra en la grabación ni en la transmisión.</p>
+          </div>
+          <div class="card">
+            <div class="ico">🏷️</div>
+            <h3>Cintillos y gráficos</h3>
+            <p>Cintillos, logo y gráficos de TV compuestos en la señal de programa.</p>
+          </div>
+          <div class="card">
+            <div class="ico">🎚️</div>
+            <h3>Música y efectos</h3>
+            <p>Música y efectos de sonido dentro de la mezcla de audio de tu programa, en vivo.</p>
+          </div>
+          <div class="card">
+            <div class="ico">📱</div>
+            <h3>Mando desde iPad</h3>
+            <p>Controla el estudio desde tu iPad o tableta escaneando un código QR.</p>
+          </div>
+          <div class="card">
+            <div class="ico">💾</div>
+            <h3>Grabación máster 1080p–4K</h3>
+            <p>Cada sesión queda grabada en un máster de alta calidad, de 1080p hasta 4K según tu cámara.</p>
+          </div>
+          <div class="card">
+            <div class="ico">📤</div>
+            <h3>Exportación a redes</h3>
+            <p>Exporta tu máster a los formatos de cada red social, con su portada incluida.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="block" id="descargar">
+        <div class="download-box">
+          <h2>Empieza ahora</h2>
+          <p class="sub">Instala la aplicación en Windows para usar el motor nativo, o entra al estudio desde tu navegador.</p>
+          <div class="cta">
+            <a class="btn btn-primary btn-win" href="https://github.com/aperezavilez-ai/podcastudio/releases/latest">⬇ Descargar para Windows</a>
+            <a class="btn btn-ghost" href="/index.html">▶ Usar en la Web</a>
+          </div>
+          <span class="ver-win"></span>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site">
+      PodcastStudio — Estudio de podcast en vivo · Graba · Transmite · Publica
+    </footer>
+  </div>
+
+<script>
+  // El botón de Windows apunta siempre al instalador de la ÚLTIMA release
+  // publicada en GitHub. Si la consulta falla, el botón se queda con el
+  // enlace a la página de releases.
+  (function () {
+    var API = 'https://api.github.com/repos/aperezavilez-ai/podcastudio/releases/latest';
+    fetch(API, { headers: { 'Accept': 'application/vnd.github+json' } })
+      .then(function (r) { if (!r.ok) throw new Error('sin release'); return r.json(); })
+      .then(function (rel) {
+        var assets = rel.assets || [];
+        var setup = null;
+        for (var i = 0; i < assets.length; i++) {
+          var name = assets[i].name || '';
+          if (name.indexOf('PodcastStudio Setup') === 0 && /\.exe$/i.test(name)) { setup = assets[i]; break; }
+        }
+        if (setup && setup.browser_download_url) {
+          var botones = document.querySelectorAll('.btn-win');
+          for (var j = 0; j < botones.length; j++) botones[j].href = setup.browser_download_url;
+        }
+        if (rel.tag_name) {
+          var version = String(rel.tag_name).replace(/^v/, '');
+          var notas = document.querySelectorAll('.ver-win');
+          for (var k = 0; k < notas.length; k++) notas[k].textContent = 'Versión ' + version + ' para Windows';
+        }
+      })
+      .catch(function () { /* el enlace a la página de releases ya está en el botón */ });
+  })();
+</script>
+</body>
+</html>

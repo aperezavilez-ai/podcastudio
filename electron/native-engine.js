@@ -623,6 +623,21 @@ function buildPipelineArgs(opts) {
     tokens.push('tprog.', '!', 'queue', '!', 'fakesink', 'sync=false');
   }
 
+  // v3.4.8 — RAMA DE MONITOR (opt-in: opts.monitorFrames + monitorDir).
+  // Una pierna más del tee de PROGRAMA: baja la señal a ~6 fps, la
+  // saca de la memoria D3D11 (d3d11download tras bajar el ritmo), la
+  // escala a 640 px y la vuelca como JPEG numerados en el directorio
+  // temporal de la sesión (multifilesink, máx. 3 archivos rotando).
+  // El anfitrión bombea el fotograma más nuevo a la ventana: el
+  // monitor máster enseña por fin la señal DEL MOTOR durante la
+  // sesión (hasta la v3.4.7 quedaba en SIN SEÑAL y se grababa a
+  // ciegas). Sin el opt-in no se emite NINGÚN token: la tubería queda
+  // byte-idéntica a la histórica.
+  if (o.monitorFrames && o.monitorDir) {
+    const monitorLoc = `${String(o.monitorDir).replace(/\\/g, '/')}/frame-%05d.jpg`;
+    tokens.push('tprog.', '!', 'queue', 'max-size-buffers=2', 'leaky=downstream', '!', 'videorate', '!', 'video/x-raw,framerate=6/1', '!', 'd3d11download', '!', 'videoconvert', '!', 'videoscale', '!', 'video/x-raw,width=640', '!', 'jpegenc', 'quality=65', '!', 'multifilesink', `location=${monitorLoc}`, 'max-files=3', 'post-messages=false');
+  }
+
   if (session === 'record') {
     tokens.push('tprog.', '!', 'queue', '!', o.encoder, ...props, '!', 'h264parse', '!', 'mp4mux', 'fragment-duration=2000', 'name=mp4', '!', 'filesink', `location=${outFileFwd}`);
     if (conAudio) {
@@ -690,9 +705,24 @@ function parseFfmpegInfo(texto) {
 function sleepMs(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 // ============================================================================
+// v3.4.8 — MONITOR DE SESIÓN: elige el fotograma más nuevo de una
+// lista de entradas { nombre, mtimeMs } (la rama de monitor de la
+// tubería vuelca JPEG numerados en un directorio temporal y el
+// anfitrión bombea el más reciente a la ventana). Función pura:
+// devuelve la entrada elegida o null si no hay ninguna utilizable.
+function elegirFotogramaMasNuevo(entradas) {
+  if (!Array.isArray(entradas)) return null;
+  let mejor = null;
+  for (const e of entradas) {
+    if (!e || typeof e.nombre !== 'string' || typeof e.mtimeMs !== 'number') continue;
+    if (!mejor || e.mtimeMs > mejor.mtimeMs) mejor = e;
+  }
+  return mejor;
+}
+
 // createNativeEngine(deps) — anfitrión de sesiones del motor nativo.
-// deps: { ffmpegPath, log(line), onState(state), spawnImpl?, env?,
-//         platform?, fsExists? }
+// deps: { ffmpegPath, log(line), onState(state), onFrame?(dataUrl),
+//         spawnImpl?, env?, platform?, fsExists? }
 // ============================================================================
 function createNativeEngine(deps) {
   const d = deps || {};
@@ -702,6 +732,9 @@ function createNativeEngine(deps) {
   const platform = d.platform || process.platform;
   const fsExists = typeof d.fsExists === 'function' ? d.fsExists : (p) => fs.existsSync(p);
   const onState = typeof d.onState === 'function' ? d.onState : () => {};
+  // v3.4.8: callback OPCIONAL de fotogramas del monitor de sesión
+  // (data URL JPEG); sin él no hay bombeo aunque la sesión lo pida.
+  const onFrame = typeof d.onFrame === 'function' ? d.onFrame : null;
   const logBase = typeof d.log === 'function' ? d.log : () => {};
   const log = (linea) => { try { logBase(`[motor-nativo] ${linea}`); } catch (e) {} };
 
@@ -853,6 +886,81 @@ function createNativeEngine(deps) {
     return r.code === 0;
   }
 
+  // ==========================================================================
+  // v3.4.8 — ENUMERACIÓN UNA VEZ POR CORRIDA. Hasta la v3.4.7, start()
+  // corría gst-device-monitor DOS VECES EN SECUENCIA en CADA arranque
+  // (Video/Source al principio y Audio/Source en el paso de audio,
+  // 15 s de límite cada una): en la máquina de Luis la de vídeo toma
+  // ~11,5 s y la de audio ~6,6 s, y el arranque completo medía ~21 s
+  // (juicio en vivo de la v3.4.6, streaming.log 2026-11-17T06:33Z).
+  // Ahora ambas corren EN PARALELO y el resultado se cachea por
+  // corrida de la app: el primer arranque (o el calentamiento al crear
+  // el motor) paga la enumeración una sola vez.
+  //
+  // enumerarDispositivos(tools) → { video, audio, errorVideo,
+  // desdeCache }:
+  // - video/audio: las listas parseadas con el parser de siempre.
+  // - errorVideo: el error del monitor de vídeo SOLO cuando es de la
+  //   clase fatal de siempre (error sin stdout); null en otro caso.
+  //   start() aplica con él EXACTAMENTE la negativa histórica.
+  // - desdeCache: true si el resultado salió de la caché (no se
+  //   enumeró en esta llamada): habilita el reintento auto-sanable de
+  //   start() cuando la cámara de programa no resuelve con datos
+  //   posiblemente viejos.
+  // NO se cachea: el fallo fatal de vídeo ni la enumeración de vídeo
+  // vacía (cada arranque reintenta, como hasta la v3.4.7).
+  // ==========================================================================
+  let enumCache = null;
+  let enumPromise = null;
+
+  async function enumerarDispositivos(tools) {
+    if (enumCache) return { ...enumCache, desdeCache: true };
+    if (enumPromise) {
+      const compartido = await enumPromise;
+      return { ...compartido, desdeCache: false };
+    }
+    enumPromise = (async () => {
+      const [rMon, rAud] = await Promise.all([
+        ejecutar(tools.monitor, ['Video/Source'], 15000),
+        ejecutar(tools.monitor, ['Audio/Source'], 15000),
+      ]);
+      const errorVideo = rMon.error && !rMon.stdout ? rMon.error : null;
+      const video = parseDeviceMonitorOutput(rMon.stdout || '');
+      const audio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
+      return { video, audio, errorVideo };
+    })();
+    try {
+      const resultado = await enumPromise;
+      if (!resultado.errorVideo && resultado.video.length > 0) enumCache = resultado;
+      return { ...resultado, desdeCache: false };
+    } finally {
+      enumPromise = null;
+    }
+  }
+
+  function invalidarEnumCache() { enumCache = null; }
+
+  // Calentamiento: dispara la enumeración sin esperar, para que el
+  // primer arranque de sesión la encuentre en caché. NUNCA lanza: los
+  // errores quedan solo en el registro.
+  function precalentar() {
+    try {
+      const tools = locateGstTools({ env, platform, fsExists, log });
+      if (!tools) {
+        log('Precalentamiento: GStreamer no localizado; se omite (declarado).');
+        return;
+      }
+      enumerarDispositivos(tools)
+        .then((r) => {
+          if (r.errorVideo) log(`Precalentamiento: la enumeración de vídeo falló (${r.errorVideo}); no se cachea nada (declarado).`);
+          else log(`Precalentamiento: enumeración lista (${r.video.length} cámara(s), ${r.audio.length} dispositivo(s) de audio) para el primer arranque.`);
+        })
+        .catch((e) => { try { log(`Precalentamiento: error inesperado: ${e.message}`); } catch (err) {} });
+    } catch (e) {
+      try { log(`Precalentamiento: error inesperado: ${e.message}`); } catch (err) {}
+    }
+  }
+
   function matarProceso(proc) {
     if (!proc) return;
     if (platform === 'win32' && proc.pid) {
@@ -992,6 +1100,59 @@ function createNativeEngine(deps) {
     });
   }
 
+  // ==========================================================================
+  // v3.4.8 — BOMBEO DEL MONITOR DE SESIÓN. Mientras la sesión con
+  // monitor vive, un intervalo de ~200 ms revisa el directorio
+  // temporal, elige el frame-*.jpg de mtime más nuevo y, si cambió
+  // desde el último enviado, lo lee y lo entrega por onFrame como
+  // data URL JPEG. El intervalo se limpia y el directorio se borra
+  // en stop() y en la muerte sin orden de parada (limpiarMonitor es
+  // idempotente: la parada ordenada pasa por ambos caminos).
+  // ==========================================================================
+  let monitorInterval = null;
+  let monitorDirVivo = null;
+  let ultimoFotogramaClave = null;
+
+  function pararBombeoMonitor() {
+    if (monitorInterval) { clearInterval(monitorInterval); monitorInterval = null; }
+    ultimoFotogramaClave = null;
+  }
+
+  function limpiarMonitor() {
+    pararBombeoMonitor();
+    if (monitorDirVivo) {
+      try { fs.rmSync(monitorDirVivo, { recursive: true, force: true }); } catch (e) {}
+      monitorDirVivo = null;
+    }
+  }
+
+  function iniciarBombeoMonitor(dir) {
+    limpiarMonitor();
+    if (!dir || !onFrame) return;
+    monitorDirVivo = dir;
+    monitorInterval = setInterval(() => {
+      try {
+        if (!monitorDirVivo) return;
+        let nombres = [];
+        try { nombres = fs.readdirSync(monitorDirVivo); } catch (e) { return; }
+        const entradas = [];
+        for (const nombre of nombres) {
+          if (!/^frame-\d+\.jpg$/.test(nombre)) continue;
+          try { entradas.push({ nombre, mtimeMs: fs.statSync(path.join(monitorDirVivo, nombre)).mtimeMs }); } catch (e) {}
+        }
+        const elegido = elegirFotogramaMasNuevo(entradas);
+        if (!elegido) return;
+        const clave = `${elegido.nombre}@${elegido.mtimeMs}`;
+        if (clave === ultimoFotogramaClave) return;
+        let datos = null;
+        try { datos = fs.readFileSync(path.join(monitorDirVivo, elegido.nombre)); } catch (e) { return; }
+        if (!datos || datos.length === 0) return;
+        ultimoFotogramaClave = clave;
+        try { onFrame(`data:image/jpeg;base64,${datos.toString('base64')}`); } catch (e) {}
+      } catch (e) {}
+    }, 200);
+  }
+
   function lanzarGst(tokens) {
     stderrAcumulado = '';
     gstStartedAt = Date.now();
@@ -1026,6 +1187,7 @@ function createNativeEngine(deps) {
       const camareros = gstCloseWaiters; gstCloseWaiters = [];
       camareros.forEach((fn) => { try { fn(); } catch (err) {} });
       if (!intentionalStop) {
+        limpiarMonitor();
         fijar({ phase: 'error', lastError: `Error del proceso GStreamer: ${e.message}` });
       }
     });
@@ -1087,6 +1249,9 @@ function createNativeEngine(deps) {
         return;
       }
       const ultimas = state.logTail.slice(-4).join(' | ');
+      // v3.4.8: la sesión murió sin orden de parada: el bombeo del
+      // monitor se detiene y su directorio temporal se borra.
+      limpiarMonitor();
       // v3.3.0: la sesión murió; si quedara un resto de vista previa
       // independiente, también se detiene (en sesión no debe existir
       // ninguno desde la corrección tras la compuerta: defensa
@@ -1127,6 +1292,12 @@ function createNativeEngine(deps) {
       sources: contexto.sources || undefined,
       programIndex: contexto.programIndex || 0,
       omitPreviewBranch: !!contexto.omitPreviewBranch,
+      // v3.4.8: monitor de la sesión (opt-in de start): viaja en el
+      // contexto para que los DOS reintentos declarados reconstruyan
+      // la tubería CON su rama de monitor. Sin opt-in, el constructor
+      // no emite ningún token nuevo.
+      monitorFrames: !!contexto.monitorFrames,
+      monitorDir: contexto.monitorDir || null,
     };
   }
 
@@ -1253,18 +1424,51 @@ function createNativeEngine(deps) {
     fijar({ gstInstalled: true });
     log(`Herramientas GStreamer: ${tools.launch}`);
 
-    // 2) Enumeración de cámaras (tiempo límite 15 s).
-    const rMon = await ejecutar(tools.monitor, ['Video/Source'], 15000);
-    if (rMon.error && !rMon.stdout) {
-      fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${rMon.error}` });
-      return { success: false, error: `gst-device-monitor-1.0 falló: ${rMon.error}` };
+    // 2) Enumeración de dispositivos (tiempo límite 15 s por fuente).
+    // v3.4.8: vídeo y audio se enumeran EN PARALELO y UNA vez por
+    // corrida (enumerarDispositivos: caché + calentamiento); hasta la
+    // v3.4.7 corrían en secuencia en cada arranque y el arranque medía
+    // ~21 s en la máquina de Luis. La semántica de error es LA MISMA:
+    // el fallo fatal del monitor de vídeo y la enumeración vacía
+    // niegan el arranque con los textos de siempre.
+    let enumRes = await enumerarDispositivos(tools);
+    if (enumRes.errorVideo) {
+      fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${enumRes.errorVideo}` });
+      return { success: false, error: `gst-device-monitor-1.0 falló: ${enumRes.errorVideo}` };
     }
-    const dispositivos = parseDeviceMonitorOutput(rMon.stdout || '');
+    let dispositivos = enumRes.video;
     if (dispositivos.length === 0) {
       fijar({ phase: 'error', lastError: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' });
       log('gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.');
       return { success: false, error: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' };
     }
+    // v3.4.8 — refresco AUTO-SANABLE: solo si la enumeración vino de
+    // la CACHÉ (pudo quedarse vieja: una cámara se conectó o se
+    // renombró con la app abierta) y la cámara de PROGRAMA no
+    // resuelve con ella. Se invalida la caché, se re-enumera UNA vez
+    // y la resolución se reintenta con datos frescos; el error del
+    // refresco (si lo hay) queda en errorRefresco con la negativa de
+    // siempre ya fijada en el estado. Con enumeración fresca NO hay
+    // reintento: la negativa declarada manda.
+    let vinoDeCache = enumRes.desdeCache;
+    let errorRefresco = null;
+    const refrescarEnumeracion = async () => {
+      invalidarEnumCache();
+      log('La enumeración en caché no resolvió la cámara de programa: se invalida la caché y se re-enumera una vez (auto-sanable).');
+      enumRes = await enumerarDispositivos(tools);
+      vinoDeCache = false;
+      if (enumRes.errorVideo) {
+        fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${enumRes.errorVideo}` });
+        errorRefresco = { success: false, error: `gst-device-monitor-1.0 falló: ${enumRes.errorVideo}` };
+        return;
+      }
+      dispositivos = enumRes.video;
+      if (dispositivos.length === 0) {
+        fijar({ phase: 'error', lastError: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' });
+        log('gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.');
+        errorRefresco = { success: false, error: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' };
+      }
+    };
     // v3.3.0 — resolución nombre→dispositivo para multicámara: se
     // prefiere la entrada Media Foundation (clase «Source/Video») CON
     // deviceIndex cuyo nombre coincida (comparación laxa vigente); en
@@ -1295,6 +1499,13 @@ function createNativeEngine(deps) {
       }
       const nombrePrograma = sourcesPedidas[indiceProgramaPedido];
       device = resolverPorNombre(nombrePrograma);
+      if (!device && vinoDeCache) {
+        // v3.4.8: con datos de caché que no resuelven el programa, un
+        // refresco y un reintento antes de la negativa declarada.
+        await refrescarEnumeracion();
+        if (errorRefresco) return errorRefresco;
+        device = resolverPorNombre(nombrePrograma);
+      }
       if (!device) {
         // v3.3.1 (defecto 4): la de PROGRAMA sin resolver NO es un
         // «error» de una sesión que arrancó: la sesión NO arranca, no
@@ -1309,6 +1520,12 @@ function createNativeEngine(deps) {
       resolucionFuentes = { indiceProgramaPedido };
     } else {
       device = chooseDevice(dispositivos, cameraName);
+      if (cameraName && device && !nombresCamaraCoinciden(cameraName, device.name) && vinoDeCache) {
+        // v3.4.8: mismo refresco auto-sanable del camino multicámara.
+        await refrescarEnumeracion();
+        if (errorRefresco) return errorRefresco;
+        device = chooseDevice(dispositivos, cameraName);
+      }
       if (cameraName && device && !nombresCamaraCoinciden(cameraName, device.name)) {
         // v3.3.1 (defecto 4): con un nombre EXPLÍCITO (la cámara de
         // programa que manda la app) ya NO se sustituye la primera
@@ -1402,8 +1619,12 @@ function createNativeEngine(deps) {
     let audioDeviceId = null;
     let audioDeviceInfo = { name: null, matched: false };
     if (withAudio) {
-      const rAud = await ejecutar(tools.monitor, ['Audio/Source'], 15000);
-      const dispositivosAudio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
+      // v3.4.8: la lista de audio viene de la enumeración ÚNICA del
+      // paso 2 (corrió en paralelo con la de vídeo y quedó cacheada;
+      // si hubo refresco auto-sanable, enumRes ya es la fresca). La
+      // semántica es la de siempre: la lista puede venir vacía y la
+      // regla de audio declara el dispositivo por defecto más abajo.
+      const dispositivosAudio = enumRes.audio || [];
       const eleccionAudio = chooseAudioDevice(dispositivosAudio, device.name);
       if (eleccionAudio.matched && eleccionAudio.device) {
         const idDisp = eleccionAudio.device.deviceId || eleccionAudio.device.devicePath || null;
@@ -1433,9 +1654,30 @@ function createNativeEngine(deps) {
     // panel: recordStream SIN destinos reales.
     const streamFile = session === 'recordStream' && streamUrls.length === 0 ? path.join(outDir, 'motor-stream-recibido.flv') : null;
 
+    // v3.4.8 — MONITOR DE SESIÓN (opt-in: opts.monitorFrames === true,
+    // solo sesiones que leen la cámara; la vista previa no lo pide):
+    // carpeta temporal PROPIA de la sesión bajo os.tmpdir(), creada
+    // aquí y borrada por limpiarMonitor() al detener o morir la
+    // sesión. Si la carpeta no se puede crear, la sesión va SIN
+    // monitor y queda declarado: nunca tumba el arranque.
+    let monitorDir = null;
+    if (opts.monitorFrames === true && session !== 'preview') {
+      const candidato = path.join(os.tmpdir(), `podcastudio-monitor-${Date.now()}`);
+      try {
+        fs.mkdirSync(candidato, { recursive: true });
+        monitorDir = candidato;
+        log(`Monitor de sesión: fotogramas del programa en ${candidato} (temporal; se borra al detener la sesión).`);
+      } catch (e) {
+        log(`Monitor de sesión: no se pudo crear su carpeta temporal (${e.message}); la sesión va sin monitor (declarado).`);
+      }
+    }
+
     contexto = {
       tools, session, device, caps, encoder, withPreset, withAudio, outFile, streamFile,
       streamUrls, audioDeviceId,
+      // v3.4.8: monitor de la sesión (monitorDir null = sin rama).
+      monitorFrames: !!monitorDir,
+      monitorDir,
       // v3.3.0: fuentes multicámara que entraron de verdad (null = la
       // sesión de una sola cámara de siempre). omitPreviewBranch queda
       // SIEMPRE en false desde la corrección tras la compuerta: la
@@ -1555,9 +1797,13 @@ function createNativeEngine(deps) {
     fijar({ addressingMode: tokens.addressingMode });
     log(`Tubería: ${tokens.join(' ')}`);
     const lanzado = lanzarGst(tokens);
-    if (!lanzado) { matarPreview(); return { success: false, error: state.lastError || 'No se pudo lanzar GStreamer.' }; }
+    if (!lanzado) { matarPreview(); limpiarMonitor(); return { success: false, error: state.lastError || 'No se pudo lanzar GStreamer.' }; }
 
     fijar({ phase: session === 'preview' ? 'vista-previa' : session === 'record' ? 'grabando' : session === 'stream' ? 'transmitiendo' : 'grabando-transmitiendo' });
+    // v3.4.8: con monitor, el bombeo de fotogramas arranca con la
+    // sesión (los reintentos declarados relanzan la MISMA tubería con
+    // la MISMA carpeta: el bombeo no se duplica ni se detiene).
+    if (contexto && contexto.monitorDir) iniciarBombeoMonitor(contexto.monitorDir);
     return { success: true };
   }
 
@@ -1603,6 +1849,9 @@ function createNativeEngine(deps) {
 
   async function stop() {
     intentionalStop = true;
+    // v3.4.8: la parada detiene el bombeo del monitor y borra su
+    // carpeta temporal (idempotente con la limpieza por muerte).
+    limpiarMonitor();
     // v3.3.0: stop() mata la sesión Y su vista previa independiente
     // (incluida la sesión 'preview' servida por el propio previewProc).
     matarPreview();
@@ -1653,7 +1902,7 @@ function createNativeEngine(deps) {
     return { success: true };
   }
 
-  return { start, stop, getState, setPreviewText };
+  return { start, stop, getState, setPreviewText, precalentar };
 }
 
 module.exports = {
@@ -1673,6 +1922,7 @@ module.exports = {
   chooseEncoder,
   capsParaStream,
   chooseAudioDevice,
+  elegirFotogramaMasNuevo,
   ENCODER_LADDER,
   RTMP_PRUEBA_URL,
 };

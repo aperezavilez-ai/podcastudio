@@ -10,8 +10,11 @@
 //
 // Orden: herramientas → enumeración de cámaras → preview (6 s vivo) →
 // record (6 s + máster VALIDADO) → recordStream local (6 s + máster
-// VALIDADO). Cada paso imprime «SMOKE <paso>: OK|FALLA — <detalle>» y al
-// final «SMOKE RESULTADO: PASA|NO PASA» (código de salida 0/1).
+// VALIDADO) → multicam → monitor (v3.4.8: record con monitorFrames y
+// onFrame DEBE entregar fotogramas JPEG: es la compuerta de que el
+// monitor máster no quede en SIN SEÑAL durante la sesión). Cada paso
+// imprime «SMOKE <paso>: OK|FALLA — <detalle>» y al final
+// «SMOKE RESULTADO: PASA|NO PASA» (código de salida 0/1).
 //
 // REGLA DE PUBLICACIÓN: con la app CERRADA, si este smoke no dice PASA,
 // NO se publica la versión y se reporta su salida textual completa.
@@ -244,6 +247,58 @@ async function main() {
             registrar('multicam', true, `sesión record de 6 s con sources=[«${nombreMulti1}», «${nombreMulti2}»] (programIndex 0) y máster VÁLIDO (${vMulti.durationSec} s, ${vMulti.width}x${vMulti.height}, ${vMulti.bytes} bytes).`);
           } else {
             registrar('multicam', false, `con sources=[«${nombreMulti1}», «${nombreMulti2}»] (programIndex 0) tras la parada el máster NO superó la validación (valid: ${vMulti?.valid}; error: ${finMulti?.lastError || vMulti?.error || '—'}).`);
+          }
+        }
+      }
+    }
+    // MONITOR (v3.4.8, quinta comprobación, BLOQUEANTE como record):
+    // una sesión record CON monitorFrames en un motor propio con
+    // onFrame cableado. Exige que onFrame se dispare al menos 2 veces
+    // con data URLs JPEG reales (cabecera FF D8 al decodificar): es
+    // la prueba de que la rama de monitor de la tubería enlaza y
+    // produce fotogramas en ESTA máquina — sin ella, el monitor
+    // máster de la app quedaría en SIN SEÑAL durante la sesión y se
+    // grabaría a ciegas otra vez. Si falla, NO se publica.
+    {
+      const fotogramas = [];
+      const engineMonitor = createNativeEngine({
+        ffmpegPath,
+        log: (linea) => console.log(linea),
+        onState: () => {},
+        onFrame: (dataUrl) => { fotogramas.push(dataUrl); },
+      });
+      const outDirMonitor = path.join(outDir, 'monitor');
+      try { fs.mkdirSync(outDirMonitor, { recursive: true }); } catch (e) {}
+      const resMonitor = await engineMonitor.start({ session: 'record', outDir: outDirMonitor, monitorFrames: true });
+      if (!resMonitor?.success) {
+        registrar('monitor', false, `start() con monitorFrames no tuvo éxito: ${resMonitor?.error || 'sin detalle del motor'}.`);
+        try { await engineMonitor.stop(); } catch (e) {}
+      } else {
+        let stMonitor = engineMonitor.getState();
+        const t0Monitor = Date.now();
+        while (Date.now() - t0Monitor < 20000) {
+          stMonitor = engineMonitor.getState();
+          if (stMonitor.phase === 'grabando' || stMonitor.phase === 'error') break;
+          await sleep(250);
+        }
+        if (!stMonitor || stMonitor.phase !== 'grabando') {
+          registrar('monitor', false, `la sesión con monitorFrames no llegó a «grabando» en 20 s (fase: ${stMonitor?.phase || '—'}; error del motor: ${stMonitor?.lastError || '—'}).`);
+          try { await engineMonitor.stop(); } catch (e) {}
+        } else {
+          await sleep(6000);
+          await engineMonitor.stop();
+          let validos = 0;
+          for (const f of fotogramas) {
+            if (typeof f !== 'string' || !f.startsWith('data:image/jpeg;base64,')) continue;
+            try {
+              const bytes = Buffer.from(f.slice('data:image/jpeg;base64,'.length), 'base64');
+              if (bytes.length > 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) validos++;
+            } catch (e) {}
+          }
+          if (validos >= 2) {
+            registrar('monitor', true, `onFrame se disparó ${fotogramas.length} veces y ${validos} fotogramas son JPEG válidos (cabecera FF D8) en una grabación de 6 s con monitorFrames: el monitor máster recibe la señal del motor.`);
+          } else {
+            registrar('monitor', false, `se exigían ≥2 fotogramas JPEG válidos vía onFrame y llegaron ${fotogramas.length} aviso(s), ${validos} JPEG válido(s): el monitor máster quedaría en SIN SEÑAL.`);
           }
         }
       }

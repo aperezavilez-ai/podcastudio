@@ -149,5 +149,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setPreviewText: (text) => ipcRenderer.invoke('native-engine:set-preview-text', { text: String(text ?? '') }),
     logDiagnostic: (line) => ipcRenderer.send('native-engine:diagnostic', String(line ?? '')),
     onState: (cb) => { const h = (_e, s) => cb(s); ipcRenderer.on('native-engine-state', h); return () => ipcRenderer.removeListener('native-engine-state', h); },
+    // v3.4.8: fotogramas del monitor de sesión (data URL JPEG de la
+    // señal del motor), mismo patrón que onState.
+    onNativeFrame: (cb) => { const h = (_e, dataUrl) => cb(dataUrl); ipcRenderer.on('native-engine-frame', h); return () => ipcRenderer.removeListener('native-engine-frame', h); },
   },
 });

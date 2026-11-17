@@ -3124,7 +3124,16 @@ const nativeEngineHost = createNativeEngine({
   ffmpegPath,
   log: (line) => appendStreamLog(line),
   onState: (state) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native-engine-state', state); },
+  // v3.4.8: fotogramas del monitor de sesión (la señal DEL MOTOR para
+  // el monitor máster de la ventana) por su propio canal IPC.
+  onFrame: (dataUrl) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native-engine-frame', dataUrl); },
 });
+
+// v3.4.8: calentamiento de la enumeración de dispositivos — corre en
+// paralelo (vídeo+audio) UNA vez al crear el motor, sin bloquear el
+// arranque de la app, para que el primer Grabar/Transmitir no pague
+// los ~18 s de gst-device-monitor en secuencia de antes.
+nativeEngineHost.precalentar();
 
 // ----------------------------------------------------------------------------
 // COLISIÓN IPC del Hito 2 (verificada y resuelta aquí, sin tocar bridge.js):

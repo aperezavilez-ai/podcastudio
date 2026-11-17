@@ -49,8 +49,13 @@
       "permanent": true
     },
     {
+      "source": "/",
+      "destination": "/landing.html",
+      "permanent": false
+    },
+    {
       "source": "/studio",
-      "destination": "/",
+      "destination": "/index.html",
       "permanent": false
     },
     {

@@ -1226,6 +1226,28 @@ function PodcastStudioApp() {
   }, []);
 
   // ==========================================================================
+  // v3.4.8 — MONITOR DEL MOTOR: durante la sesión nativa, la ranura de
+  // programa está liberada (su VideoTile no tiene señal: el monitor
+  // máster quedaba en SIN SEÑAL y se grababa a ciegas). El motor bombea
+  // fotogramas JPEG de SU señal por IPC (onNativeFrame) y aquí se
+  // guardan SOLO mientras hay sesión nativa viva según la fase real
+  // del motor; al terminar la sesión la URL se limpia y el monitor
+  // vuelve a su señal de siempre. La imagen se pinta en el monitor
+  // máster donde iba el vídeo (bajo el teleprompter, que no se toca).
+  // ==========================================================================
+  const [nativeFrameUrl, setNativeFrameUrl] = useState(null);
+  const faseNativa = nativeEngineState?.phase;
+  const sesionNativaViva = faseNativa === 'grabando' || faseNativa === 'transmitiendo' || faseNativa === 'grabando-transmitiendo';
+  useEffect(() => {
+    if (!sesionNativaViva) { setNativeFrameUrl(null); return undefined; }
+    const bridge = window.electronAPI?.nativeEngine;
+    if (!bridge?.onNativeFrame) return undefined;
+    let off = null;
+    try { off = bridge.onNativeFrame((url) => { if (typeof url === 'string' && url) setNativeFrameUrl(url); }); } catch (e) {}
+    return () => { try { if (typeof off === 'function') off(); } catch (e) {} setNativeFrameUrl(null); };
+  }, [sesionNativaViva]);
+
+  // ==========================================================================
   // HITO 3 (v3.2.0): los BOTONES REALES (Grabar / Transmitir) gobiernan el
   // motor nativo cuando GStreamer está disponible (gstInstalled llega en
   // el estado del motor; el anfitrión lo resuelve al montar). Si NO está,
@@ -1488,10 +1510,13 @@ function PodcastStudioApp() {
         errorPrograma: `La cámara de programa (CAM ${activeCamRef.current || 1}) no está disponible para el motor nativo: no tiene señal local conectada. La sesión no se inició y no se sustituyó otra cámara.`,
       };
     }
+    // v3.4.8: TODAS las sesiones de los botones reales piden el
+    // monitor del motor (monitorFrames): el máster enseña la señal
+    // del motor durante la sesión en vez de quedar en SIN SEÑAL.
     if (comp.sources.length > 1) {
-      return { opts: { sources: comp.sources, programIndex: 0 } };
+      return { opts: { sources: comp.sources, programIndex: 0, monitorFrames: true } };
     }
-    return { opts: { cameraName: comp.etiquetaPrograma, sources: comp.sources, programIndex: 0 } };
+    return { opts: { cameraName: comp.etiquetaPrograma, sources: comp.sources, programIndex: 0, monitorFrames: true } };
   };
 
   // v3.4.6 — AVISO DE PISO 1080 ANTES DE ARRANCAR. En el juicio de la
@@ -6414,6 +6439,16 @@ function PodcastStudioApp() {
             los VideoTile directos y en la ventana nativa de vista
             previa. */}
         {!enModoMotor && <MasterProgramMonitor />}
+        {/* v3.4.8: en sesión nativa viva, el monitor máster enseña la
+            señal DEL MOTOR (los fotogramas JPEG que bombea por IPC)
+            en el lugar del vídeo: la ranura de programa está liberada
+            y su VideoTile no tiene señal (hasta la v3.4.7 aquí quedaba
+            el SIN SEÑAL y se grababa a ciegas). z-40 como el vídeo
+            compuesto: bajo los cintillos y el teleprompter (z-[45]),
+            que no se tocan. */}
+        {sesionNativaViva && nativeFrameUrl ? (
+          <img src={nativeFrameUrl} alt="" className="absolute inset-0 w-full h-full object-cover z-40 pointer-events-none" />
+        ) : null}
       </div>
     );
   };
