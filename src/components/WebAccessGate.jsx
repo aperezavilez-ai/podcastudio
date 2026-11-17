@@ -53,7 +53,7 @@ export function WebAccessGate({ children }) {
     return (
       <>
         {children}
-        <div className="fixed left-3 top-16 z-[9999] flex items-center gap-2 rounded-full border border-white/10 bg-black/70 py-1 pl-3 pr-1 text-[11px] text-zinc-300 shadow-lg backdrop-blur">
+        <div className="fixed left-3 top-16 z-[9999] flex flex-col items-start gap-1.5 rounded-xl border border-white/10 bg-black/70 px-3 py-2 text-[11px] text-zinc-300 shadow-lg backdrop-blur">
           <span className="max-w-[180px] truncate">{correo}</span>
           <button
             type="button"
