@@ -33,10 +33,8 @@
     padding: 20px 0;
   }
   .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 1.25rem; letter-spacing: .2px; }
-  .brand .dot {
-    width: 34px; height: 34px; border-radius: 10px; flex: none;
-    background: linear-gradient(135deg, var(--orange), var(--red));
-    display: flex; align-items: center; justify-content: center; font-size: 1rem;
+  .brand .brand-icon {
+    width: 34px; height: 34px; border-radius: 10px; flex: none; display: block;
   }
   .brand span em { font-style: normal; color: var(--orange); }
   header.site nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: .95rem; }
@@ -103,7 +101,7 @@
 <body>
   <div class="wrap">
     <header class="site">
-      <div class="brand"><span class="dot">🎙️</span><span>Podcast<em>Studio</em></span></div>
+      <div class="brand"><img class="brand-icon" src="/icon.png" alt="PodcastStudio"><span>Podcast<em>Studio</em></span></div>
       <nav>
         <a href="#capacidades">Capacidades</a>
         <a href="#descargar">Descargar</a>

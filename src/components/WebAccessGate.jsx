@@ -41,6 +41,7 @@ export function WebAccessGate({ children }) {
   const [session, setSession] = useState(() => (isElectron ? null : leerSesionGuardada()));
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [verContrasena, setVerContrasena] = useState(false);
   const [error, setError] = useState('');
   const [enviando, setEnviando] = useState(false);
 
@@ -52,7 +53,7 @@ export function WebAccessGate({ children }) {
     return (
       <>
         {children}
-        <div className="fixed bottom-3 left-3 z-[9999] flex items-center gap-2 rounded-full border border-white/10 bg-black/70 py-1 pl-3 pr-1 text-[11px] text-zinc-300 shadow-lg backdrop-blur">
+        <div className="fixed left-3 top-16 z-[9999] flex items-center gap-2 rounded-full border border-white/10 bg-black/70 py-1 pl-3 pr-1 text-[11px] text-zinc-300 shadow-lg backdrop-blur">
           <span className="max-w-[180px] truncate">{correo}</span>
           <button
             type="button"
@@ -101,7 +102,7 @@ export function WebAccessGate({ children }) {
         className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#131316] p-8 shadow-2xl"
       >
         <div className="mb-1 flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-red-600 text-lg">🎙️</span>
+          <img src="/icon.png" alt="PodcastStudio" className="h-10 w-10 flex-none rounded-xl" />
           <h1 className="text-2xl font-extrabold tracking-tight">
             Podca<span className="text-orange-500">Studio</span>
           </h1>
@@ -123,15 +124,30 @@ export function WebAccessGate({ children }) {
 
         <label className="mb-5 block">
           <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-zinc-400">Contraseña</span>
-          <input
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-            className="w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-orange-500/60 focus:ring-2 focus:ring-orange-500/30"
-          />
+          <span className="relative block">
+            <input
+              type={verContrasena ? 'text' : 'password'}
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-lg border border-white/10 bg-black/40 py-2.5 pl-3 pr-11 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-orange-500/60 focus:ring-2 focus:ring-orange-500/30"
+            />
+            <button
+              type="button"
+              onClick={() => setVerContrasena((v) => !v)}
+              aria-label={verContrasena ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              title={verContrasena ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-zinc-400 transition hover:text-zinc-100"
+            >
+              {verContrasena ? (
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" /><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" /><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" /><line x1="2" x2="22" y1="2" y2="22" /></svg>
+              ) : (
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>
+              )}
+            </button>
+          </span>
         </label>
 
         {error ? (
