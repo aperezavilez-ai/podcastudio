@@ -4615,7 +4615,11 @@ function PodcastStudioApp() {
   const handleMasterChunk = (buffer) => {
     // Si el flujo está en WebCodecs, el programa se envía exclusivamente vía sendProgramVideoChunk/AudioChunk
     if (programFlowRef.current.mode === 'webcodecs') return;
-    if (programFlowRef.current.mode !== 'webm' && !selfTestFlowRef.current) return;
+    // v3.4.9-web: el modo 'web' (sin Electron) también deja pasar los
+    // fragmentos: son los que la rama !window.api de abajo acumula en
+    // memoria para la descarga. Sin esto se descartaban todos y la
+    // grabación web salía vacía.
+    if (programFlowRef.current.mode !== 'webm' && programFlowRef.current.mode !== 'web' && !selfTestFlowRef.current) return;
     if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
@@ -4642,9 +4646,13 @@ function PodcastStudioApp() {
       recordingStartPendingRef.current = false;
       setIsStartingRecording(false);
     }
+    // v3.4.9-web: en el navegador la instancia es su propio máster (el
+    // mando remoto es otra superficie, StudioRemoteControl): el comando
+    // se despacha como aviso de sincronía, pero la grabación LOCAL de la
+    // web (WebM descargable) se ejecuta aquí mismo. Antes esta rama
+    // devolvía sin hacer nada: el botón Grabar de la web estaba muerto.
     if (!isElectronMaster) {
       dispatchRemoteCommand('TOGGLE_RECORD');
-      return;
     }
     // HITO 3 (v3.2.0): con GStreamer disponible, el botón gobierna el
     // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
@@ -5032,6 +5040,11 @@ function PodcastStudioApp() {
   const handleStream = async () => {
     if (!isElectronMaster) {
       dispatchRemoteCommand('TOGGLE_STREAM');
+      // v3.4.9-web: en el navegador NO existe transporte RTMP (los
+      // fragmentos del programa solo salen por window.api, en Electron).
+      // Antes el clic se despachaba como comando remoto y no pasaba
+      // nada visible; ahora se dice en pantalla, sin fingir un vivo.
+      showToast('Desde la web aún no se puede transmitir a Facebook, YouTube o TikTok: la emisión a redes sale de la app de escritorio. En la web sí puedes grabar y descargar el máster.', 'error', 9000);
       return;
     }
     if (isStreamStartingRef.current) return;

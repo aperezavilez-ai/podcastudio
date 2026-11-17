@@ -43,6 +43,26 @@ test('el compuesto del canvas solo cubre el máster con sesión viva o transici�
   assert.doesNotMatch(app, /\{!enModoMotor && <MasterProgramMonitor \/>\}/);
 });
 
+test('Grabar en la web ejecuta la grabación local (el comando remoto ya no devuelve)', () => {
+  assert.match(
+    app,
+    /if \(!isElectronMaster\) \{\s*dispatchRemoteCommand\('TOGGLE_RECORD'\);\s*\}/
+  );
+  assert.doesNotMatch(app, /dispatchRemoteCommand\('TOGGLE_RECORD'\);\s*return;/);
+});
+
+test('los fragmentos en modo web llegan a la acumulación de descarga', () => {
+  assert.match(
+    app,
+    /programFlowRef\.current\.mode !== 'webm' && programFlowRef\.current\.mode !== 'web' && !selfTestFlowRef\.current\) return;/
+  );
+});
+
+test('Transmitir en la web lo dice en pantalla en vez de callar (sin transporte RTMP en el navegador)', () => {
+  assert.match(app, /dispatchRemoteCommand\('TOGGLE_STREAM'\);\s*\/\/ v3\.4\.9-web: en el navegador NO existe transporte RTMP/);
+  assert.match(app, /Desde la web aún no se puede transmitir a Facebook, YouTube o TikTok/);
+});
+
 test('el despacho de rutas no cambia: el mando y la cámara remota son superficies aparte', () => {
   assert.match(main, /isStudioRemote \? <StudioRemoteControl \/>/);
   assert.match(main, /isRemoteCam \? <RemoteCam \/>/);
