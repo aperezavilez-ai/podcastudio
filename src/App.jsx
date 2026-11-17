@@ -1924,6 +1924,32 @@ function PodcastStudioApp() {
   }, [nativeEngineState]);
 
   // ==========================================================================
+  // v3.4.9 — AVISO DE SESIÓN SIN AUDIO. Si el motor arrancó la sesión sin
+  // rama de audio (audioDevice.sinAudio: ningún micrófono de la cámara de
+  // programa se pudo fijar y el dispositivo por defecto de Windows está
+  // prohibido porque estanca la tubería), la superficie lo dice AL
+  // ARRANCAR — aviso persistente en la banda y toast — no cuando el
+  // usuario descubre el máster mudo. El cerrojo evita repetir el aviso
+  // en cada emisión de estado de la sesión.
+  // ==========================================================================
+  const sinAudioAvisadoRef = useRef(false);
+  useEffect(() => {
+    const st = nativeEngineState;
+    if (!st) return;
+    const enMarcha = ['grabando', 'transmitiendo', 'grabando-transmitiendo'].includes(st.phase);
+    if (!enMarcha) {
+      if (st.phase === 'apagado' || st.phase === 'error') sinAudioAvisadoRef.current = false;
+      return;
+    }
+    if (st.audioDevice?.sinAudio && !sinAudioAvisadoRef.current) {
+      sinAudioAvisadoRef.current = true;
+      const aviso = 'La sesión va SIN audio: la cámara de programa no tiene un micrófono que se pueda fijar. Se graba solo el vídeo.';
+      setNativeNotice(aviso);
+      showToast(aviso, 'warning', 9000);
+    }
+  }, [nativeEngineState]);
+
+  // ==========================================================================
   // v3.3.0 — DIETA DE LA VENTANA (D1/D2) Y TELEPROMPTER SOBRE LA VISTA
   // PREVIA NATIVA (C-renderer). El instrumento ventana-diag no se toca.
   // ==========================================================================
@@ -8508,7 +8534,7 @@ function PodcastStudioApp() {
                          <div>Cámara: <b className="text-cyan-100">{nativeEngineState?.cameraName || '—'}</b></div>
                          <div>Formato negociado: <b className="text-cyan-100">{nativeEngineState?.caps ? `${nativeEngineState.caps.width}×${nativeEngineState.caps.height} @ ${nativeEngineState.caps.framerate ?? '—'} fps${nativeEngineState.caps.format ? ` (${nativeEngineState.caps.format})` : ''}` : '—'}</b></div>
                          <div>Codificador: <b className="text-cyan-100">{nativeEngineState?.encoder || '—'}{nativeEngineState?.presetUsed ? ` · preset: ${nativeEngineState.presetUsed}` : ''}</b></div>
-                         <div>Audio: <b className="text-cyan-100">{nativeEngineState?.audioDevice?.matched ? `micrófono de la cámara (${nativeEngineState.audioDevice.name || 'coincidente'})` : 'dispositivo por defecto de Windows (sin coincidencia con la cámara)'}</b></div>
+                         <div>Audio: <b className="text-cyan-100">{nativeEngineState?.audioDevice?.matched ? `micrófono de la cámara (${nativeEngineState.audioDevice.name || 'coincidente'})` : nativeEngineState?.audioDevice?.sinAudio ? 'sin audio — la sesión graba solo vídeo (ningún micrófono de la cámara se pudo fijar)' : 'sin sesión de grabación/transmisión'}</b></div>
                          {nativeEngineState?.streamCount > 0 && (
                            <div>Destinos en vivo: <b className="text-cyan-100">{nativeEngineState.streamCount}</b></div>
                          )}

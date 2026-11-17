@@ -735,6 +735,11 @@ function createNativeEngine(deps) {
   // v3.4.8: callback OPCIONAL de fotogramas del monitor de sesión
   // (data URL JPEG); sin él no hay bombeo aunque la sesión lo pida.
   const onFrame = typeof d.onFrame === 'function' ? d.onFrame : null;
+  // v3.4.9: tiempos de la compuerta de flujo [aviso, corte] en ms
+  // (las pruebas los acortan; producción usa los declarados aquí).
+  const flujoGateMs = Array.isArray(d.flujoGateMs) && d.flujoGateMs.length === 2
+    ? d.flujoGateMs
+    : [6000, 12000];
   const logBase = typeof d.log === 'function' ? d.log : () => {};
   const log = (linea) => { try { logBase(`[motor-nativo] ${linea}`); } catch (e) {} };
 
@@ -752,8 +757,9 @@ function createNativeEngine(deps) {
     streamBytes: 0,
     // Hito 3: regla de audio declarada en el estado — { name, matched }:
     // matched=true SOLO si wasapi2src recibió el device= del micrófono
-    // que coincide con la cámara; si no, matched=false y el log dice
-    // que se usa el dispositivo por defecto de Windows.
+    // que coincide con la cámara; si ningún micrófono se pudo fijar, la
+    // sesión va sin rama de audio y el estado lo declara con
+    // sinAudio=true (v3.4.9; el dispositivo por defecto está prohibido).
     audioDevice: { name: null, matched: false },
     // Hito 3: número de destinos RTMP reales de la sesión en curso
     // (las URL NUNCA entran al estado ni al registro: llevan la clave).
@@ -1153,6 +1159,51 @@ function createNativeEngine(deps) {
     }, 200);
   }
 
+  // v3.4.9 — COMPUERTA DE FLUJO. Una tubería puede arrancar «bien»
+  // (proceso vivo, cero errores en el registro) y aun así no recibir
+  // UN SOLO byte: el preroll se estanca y la sesión «graba» en vacío
+  // hasta que el usuario detiene (2026-11-17: máster en 0 bytes tras
+  // minutos, sin una línea de error). La señal observable es el
+  // archivo de salida (grabación) o los fotogramas del monitor de
+  // sesión: true = hay datos; false = cero datos; null = la sesión no
+  // ofrece señal observable y la compuerta no juzga.
+  function senalDeFlujo() {
+    try {
+      if (contexto && contexto.outFile) {
+        return fs.existsSync(contexto.outFile) && fs.statSync(contexto.outFile).size > 0;
+      }
+      if (contexto && contexto.monitorDir) {
+        return fs.readdirSync(contexto.monitorDir)
+          .some((f) => f.endsWith('.jpg') && fs.statSync(path.join(contexto.monitorDir, f)).size > 0);
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function programarCompuertaDeFlujo(proc) {
+    const aviso = setTimeout(() => {
+      if (gstProc !== proc || intentionalStop) return;
+      if (senalDeFlujo() === false) {
+        log(`Compuerta de flujo: la sesión sigue en 0 bytes tras ${Math.round(flujoGateMs[0] / 1000)} s; se verifica de nuevo antes de detenerla.`);
+      }
+    }, flujoGateMs[0]);
+    const corte = setTimeout(() => {
+      if (gstProc !== proc || intentionalStop) return;
+      if (senalDeFlujo() !== false) return;
+      // Detención deliberada: el cierre del proceso no debe leerse
+      // como «se cerró sin orden de parada» ni disparar reintentos —
+      // el error declarado es el estancamiento mismo.
+      intentionalStop = true;
+      limpiarMonitor();
+      const msg = `La sesión no recibió datos: la tubería arrancó pero siguió en 0 bytes tras ${Math.round(flujoGateMs[1] / 1000)} s (estancamiento al arrancar). Se detuvo para no grabar en vacío; revisa la cámara y el micrófono de la sesión.`;
+      log(`Compuerta de flujo: ${msg}`);
+      try { matarProceso(proc); } catch (e) {}
+      fijar({ phase: 'error', lastError: msg });
+    }, flujoGateMs[1]);
+    if (aviso.unref) aviso.unref();
+    if (corte.unref) corte.unref();
+  }
+
   function lanzarGst(tokens) {
     stderrAcumulado = '';
     gstStartedAt = Date.now();
@@ -1166,6 +1217,7 @@ function createNativeEngine(deps) {
       return false;
     }
     gstProc = proc;
+    programarCompuertaDeFlujo(proc);
     if (proc.stderr) {
       proc.stderr.on('data', (chunk) => {
         const texto = chunk.toString();
@@ -1279,7 +1331,8 @@ function createNativeEngine(deps) {
       withAudio: contexto.withAudio,
       audioSrc: 'wasapi2src',
       // Hito 3: el identificador WASAPI resuelto por la regla de audio
-      // (null = dispositivo por defecto, ya declarado en el registro).
+      // (null = la sesión va SIN rama de audio desde la v3.4.9: sin
+      // identificador fijable no se emite wasapi2src alguno).
       audioDevice: contexto.audioDeviceId || null,
       // Hito 3: destinos reales de la sesión (vacío en la prueba local).
       streamUrls: contexto.streamUrls || [],
@@ -1612,10 +1665,10 @@ function createNativeEngine(deps) {
     // CÁMARA elegida. Se enumera Audio/Source con el mismo monitor y se
     // busca el endpoint cuyo nombre contiene el de la cámara; si trae
     // identificador (device.id del monitor), wasapi2src lo recibe como
-    // su propiedad device=. Sin coincidencia UTILIZABLE se usa el
-    // dispositivo por defecto de Windows Y QUEDA DECLARADO en el
-    // registro y en el estado (audioDevice.matched=false) — nunca en
-    // silencio.
+    // su propiedad device=. Sin coincidencia UTILIZABLE, la sesión va
+    // SIN rama de audio (v3.4.9: el dispositivo por defecto de Windows
+    // quedó PROHIBIDO — estancó una tubería y dejó una grabación en
+    // 0 bytes) y el estado lo declara (audioDevice.sinAudio=true).
     let audioDeviceId = null;
     let audioDeviceInfo = { name: null, matched: false };
     if (withAudio) {
@@ -1637,7 +1690,18 @@ function createNativeEngine(deps) {
         }
       }
       if (!audioDeviceId) {
-        log(`Audio: dispositivo por defecto de Windows — no se encontró micrófono utilizable que coincida con la cámara «${device.name || ''}» (declarado, nunca en silencio).`);
+        // v3.4.9 — NUNCA wasapi2src a secas (dispositivo por defecto):
+        // el 2026-11-17 una sesión con la EasyCamera de programa (sin
+        // micrófono coincidente fijable) salió con la rama de audio al
+        // dispositivo por defecto de Windows, la tubería se estancó en
+        // el preroll y la grabación quedó en 0 bytes tras minutos de
+        // «grabando» (validación: NO válida, 0 bytes). Sin identificador
+        // fijable NO hay rama de audio: la sesión graba SOLO VÍDEO y el
+        // estado lo declara (audioDevice.sinAudio) para que la
+        // superficie lo diga al arrancar, no al validar.
+        withAudio = false;
+        audioDeviceInfo = { name: eleccionAudio?.device?.name || null, matched: false, sinAudio: true };
+        log(`Audio: sin rama de audio — ningún micrófono de la cámara «${device.name || ''}» se pudo fijar por identificador y el dispositivo por defecto de Windows ya no se usa (estanca la tubería: grabación en 0 bytes del 2026-11-17). La sesión graba SOLO VÍDEO (declarado).`);
       }
     }
 

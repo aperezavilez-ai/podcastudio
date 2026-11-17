@@ -893,11 +893,13 @@ test('Hito 3 · anfitrión: audio coincidente, outFileBase nombra el máster y l
   }
 });
 
-test('Hito 3 · anfitrión: sin micrófono coincidente, el dispositivo por defecto queda DECLARADO', async () => {
+test('Hito 3 · anfitrión: sin micrófono fijable, la sesión va SOLO VÍDEO (v3.4.9: el dispositivo por defecto estancaba la tubería)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'podcastudio-motor-hito3b-'));
   const outDir = path.join(dir, 'salida');
   fs.mkdirSync(outDir, { recursive: true });
   const logs = [];
+  const argvFile = path.join(dir, 'argv-gst.txt');
+  process.env.PS_HITO3_ARGV_FILE = argvFile;
   const engine = prepararMotorHito3(dir, FIXTURE_MONITOR_AUDIO_SIN_COINCIDENCIA, logs);
   try {
     const r1 = await engine.start('record', { outDir });
@@ -905,8 +907,83 @@ test('Hito 3 · anfitrión: sin micrófono coincidente, el dispositivo por defec
     const st = engine.getState();
     assert.equal(st.audioDevice.matched, false);
     assert.equal(st.audioDevice.name, null);
-    assert.ok(logs.join('\n').includes('dispositivo por defecto de Windows'), logs.join(' | ').slice(0, 500));
+    // v3.4.9: el estado declara la sesión sin audio y el registro lo dice.
+    assert.equal(st.audioDevice.sinAudio, true);
+    assert.ok(logs.join('\n').includes('SOLO VÍDEO'), logs.join(' | ').slice(0, 500));
+    // El argv REAL de la sesión no lleva wasapi2src en NINGUNA forma:
+    // ni fijado (no hay identificador) ni a secas (dispositivo por
+    // defecto, prohibido desde la v3.4.9).
+    let argvTxt = '';
+    for (let i = 0; i < 50 && !argvTxt; i += 1) {
+      if (fs.existsSync(argvFile)) argvTxt = fs.readFileSync(argvFile, 'utf8');
+      if (!argvTxt) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(argvTxt.length > 0, 'el stub debió capturar el argv de la sesión');
+    assert.ok(!argvTxt.includes('wasapi2src'), argvTxt.slice(0, 400));
     await engine.stop();
+  } finally {
+    try { await engine.stop(); } catch (e) {}
+    delete process.env.PS_HITO3_ARGV_FILE;
+  }
+});
+
+test('v3.4.9 · compuerta de flujo: una tubería viva pero en 0 bytes se detiene como error declarado', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'podcastudio-motor-flujo-'));
+  const outDir = path.join(dir, 'salida');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  // gst-launch STUB ESTANCADO: crea el MP4 VACÍO (0 bytes) y duerme
+  // para siempre sin escribir un solo byte más — la firma exacta de
+  // la sesión del 2026-11-17 (proceso vivo, cero errores, 0 bytes).
+  escribirHerramientaStub(dir, 'gst-launch-1.0', `#!/usr/bin/env node
+const fs = require('node:fs');
+process.stderr.write('Setting pipeline to PAUSED ...\\n');
+for (const a of process.argv.slice(2)) {
+  if (a.startsWith('location=') && a.endsWith('.mp4')) {
+    try { fs.writeFileSync(a.slice('location='.length), Buffer.alloc(0)); } catch (e) {}
+  }
+}
+setInterval(() => {}, 1000);
+`);
+  escribirHerramientaStub(dir, 'gst-inspect-1.0', `#!/usr/bin/env node
+process.exit(0);
+`);
+  const videoEsc = JSON.stringify(FIXTURE_MONITOR_REAL);
+  const audioEsc = JSON.stringify(FIXTURE_MONITOR_AUDIO);
+  escribirHerramientaStub(dir, 'gst-device-monitor-1.0', `#!/usr/bin/env node
+process.stdout.write(process.argv[2] === 'Audio/Source' ? ${audioEsc} : ${videoEsc});
+`);
+  const ffmpegStub = escribirHerramientaStub(dir, 'ffmpeg-stub', `#!/usr/bin/env node
+process.stderr.write('  Duration: 00:01:00.03, start: 0.000000, bitrate: 12000 kb/s\\n');
+process.stderr.write('  Stream #0:0: Video: h264 (High), yuv420p, 1920x1080, 30 fps\\n');
+process.exit(0);
+`);
+  const logs = [];
+  const engine = createNativeEngine({
+    ffmpegPath: ffmpegStub,
+    log: (l) => logs.push(l),
+    onState: () => {},
+    env: { ...process.env, PODCASTUDIO_GST_BIN: dir, PATH: process.env.PATH || '' },
+    platform: process.platform,
+    fsExists: (p) => fs.existsSync(p),
+    spawnImpl: crearSpawnParaStubs(dir, spawn),
+    flujoGateMs: [250, 500],
+  });
+  try {
+    const r = await engine.start({ session: 'record', outDir });
+    assert.equal(r.success, true, JSON.stringify(r));
+    // La compuerta corta a los ~500 ms: se sondea hasta 5 s.
+    let st = engine.getState();
+    for (let i = 0; i < 50 && st.phase !== 'error'; i += 1) {
+      await new Promise((res) => setTimeout(res, 100));
+      st = engine.getState();
+    }
+    assert.equal(st.phase, 'error', JSON.stringify({ phase: st.phase, lastError: st.lastError }));
+    assert.match(st.lastError || '', /no recibió datos/);
+    assert.match(st.lastError || '', /0 bytes/);
+    assert.ok(logs.join('\n').includes('Compuerta de flujo'), logs.join(' | ').slice(0, 400));
+    const rStop = await engine.stop();
+    assert.equal(rStop.success, true);
   } finally {
     try { await engine.stop(); } catch (e) {}
   }
