@@ -6211,8 +6211,13 @@ function PodcastStudioApp() {
   const renderMonitorLayout = (overrideCam = null) => {
     const effectiveActiveCam = overrideCam || activeCam;
 
-    // Si corre como extensión remota en iPad/Browser, SIEMPRE mostrar la señal Master espejo de la PC
-    if (!isElectronMaster) {
+    // Si corre como extensión remota en iPad/Browser SIN cámaras propias,
+    // mostrar la señal Master espejo de la PC. Pero un estudio web CON
+    // cámaras conectadas es su propio máster: debe verlas en las baldosas
+    // de programa (defecto del 2026-11-17: el estudio web conectaba las
+    // cámaras, se veían en la tira inferior y el máster quedaba negro para
+    // siempre, porque esta rama devolvía el lienzo espejo sin fotogramas).
+    if (!isElectronMaster && !camSlots.some((id) => getCamStream(id))) {
       return (
         <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center">
           <PgmFeedCanvas />
