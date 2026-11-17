@@ -2298,7 +2298,7 @@ ipcMain.handle('save-to-downloads', async (event, { sourcePath, filename }) => {
 });
 
 // EXPORTACIÓN MULTI-FORMATO NATIVA CON FFMPEG (TIKTOK 9:16, INSTAGRAM 1:1, FACEBOOK 16:9) A 1080P REAL
-ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, projectName, cropMode }) => {
+ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, projectName, cropMode, coverDataUrl }) => {
   return new Promise(async (resolve) => {
     if (!sourcePath || !fs.existsSync(sourcePath)) {
       return resolve({ success: false, error: 'Archivo de video original no encontrado' });
@@ -2355,6 +2355,29 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     const outFilename = `${baseName}_${suffix}.mp4`;
     const outPath = path.join(projectDir, outFilename);
 
+    // v3.4.6 — PORTADA (attached_pic): la miniatura del formato viaja
+    // desde el modal como data URL; se escribe a un temporal y
+    // buildExportArgs la mapea como portada del MP4. Si la escritura
+    // falla, se exporta SIN portada: la portada jamás tumba una
+    // exportación. El temporal se limpia en cada salida del handler.
+    let coverPath = null;
+    const limpiarCoverTemporal = () => {
+      if (coverPath) {
+        try { fs.unlinkSync(coverPath); } catch (e) {}
+        coverPath = null;
+      }
+    };
+    if (typeof coverDataUrl === 'string' && /^data:image\/(jpeg|png);base64,/.test(coverDataUrl)) {
+      try {
+        const coverTmp = path.join(os.tmpdir(), `cover-${process.pid}-${Date.now()}.jpg`);
+        fs.writeFileSync(coverTmp, Buffer.from(coverDataUrl.split(',')[1] || '', 'base64'));
+        coverPath = coverTmp;
+      } catch (e) {
+        console.warn('[Export] No se pudo escribir la portada temporal; se exporta sin portada:', e.message);
+        coverPath = null;
+      }
+    }
+
     // Hito 3: los argumentos los construye buildExportArgs (pura):
     // 16:9 al tamaño del máster = copia de flujos + faststart (segundos);
     // el resto = filtro + codificador de la escalera de hardware con el
@@ -2362,6 +2385,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     const built = buildExportArgs({
       sourcePath, outPath, formatKey, cropMode: mode,
       encoder: getExportEncoder(), sourceWidth, sourceHeight,
+      coverPath,
     });
     const args = built.args;
 
@@ -2379,9 +2403,15 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
       const siblingSuffix = siblingSuffixFor(suffix);
       const siblingPath = siblingSuffix ? path.join(projectDir, `${baseName}_${siblingSuffix}.mp4`) : null;
       let dedupeSource = null;
-      const cachedPath = exportEncodeSignatures.get(exportSig);
-      if (cachedPath && cachedPath !== outPath && fs.existsSync(cachedPath)) dedupeSource = cachedPath;
-      else if (siblingPath && siblingPath !== outPath && fs.existsSync(siblingPath) && fs.statSync(siblingPath).mtimeMs >= fs.statSync(sourcePath).mtimeMs) dedupeSource = siblingPath;
+      // v3.4.6: con portada NO hay dedupe — la firma no distingue QUÉ
+      // imagen es la portada y el hermano en disco tampoco; copiar otro
+      // archivo dejaría esta exportación con la portada de otro formato
+      // o sin ella. Con coverPath se codifica siempre desde la fuente.
+      if (!coverPath) {
+        const cachedPath = exportEncodeSignatures.get(exportSig);
+        if (cachedPath && cachedPath !== outPath && fs.existsSync(cachedPath)) dedupeSource = cachedPath;
+        else if (siblingPath && siblingPath !== outPath && fs.existsSync(siblingPath) && fs.statSync(siblingPath).mtimeMs >= fs.statSync(sourcePath).mtimeMs) dedupeSource = siblingPath;
+      }
       if (dedupeSource) {
         try {
           fs.copyFileSync(dedupeSource, outPath);
@@ -2392,6 +2422,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
             mainWindow.webContents.send('export-progress', { formatKey, percent: 100 });
           }
           console.log(`[Export] Dedupe: ${outFilename} copiado desde ${path.basename(dedupeSource)} (mismos parámetros).`);
+          limpiarCoverTemporal();
           return resolve({ success: true, path: outPath, dedupedFrom: dedupeSource });
         } catch (e) {
           console.warn('[Export] Dedupe falló, se codifica normalmente:', e.message);
@@ -2424,6 +2455,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     });
 
     convertProc.on('close', (code) => {
+      limpiarCoverTemporal();
       if (code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
         exportEncodeSignatures.set(exportSig, outPath);
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2445,6 +2477,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     });
 
     convertProc.on('error', (err) => {
+      limpiarCoverTemporal();
       try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch (e) {}
       resolve({ success: false, error: err.message });
     });

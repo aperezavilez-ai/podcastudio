@@ -7,7 +7,6 @@ import {
 import { fixWebmDuration } from '../utils/fixWebmDuration.js'
 import {
   generateAllSocialThumbnails,
-  downloadThumbnailFile,
   SOCIAL_THUMBNAIL_PRESETS,
 } from '../utils/thumbnailGenerator.js'
 import {
@@ -137,21 +136,6 @@ export default function MultiFormatExportModal({
     return unsub;
   }, []);
 
-  const handleDownloadAllThumbnails = () => {
-    if (!thumbnails || thumbnails.length === 0) return
-    thumbnails.forEach((thumb, idx) => {
-      setTimeout(() => downloadThumbnailFile(thumb), idx * 300)
-    })
-  }
-
-  const downloadThumbnailForPreset = (preset) => {
-    if (!thumbnails || thumbnails.length === 0) return
-    const thumb = thumbnails.find(t => t.id === preset.id)
-    if (thumb) {
-      setTimeout(() => downloadThumbnailFile(thumb), 350)
-    }
-  }
-
   const cancelRef = useRef(false)
 
   const toggleKey = (key) => {
@@ -194,6 +178,9 @@ export default function MultiFormatExportModal({
           formatKey: preset.key,
           projectName: recording.projectName || 'Proyecto_General',
           cropMode,
+          // v3.4.6: la miniatura de este formato viaja como portada
+          // (attached_pic) del video exportado, no como JPG suelto.
+          coverDataUrl: (thumbnails || []).find(t => t.id === preset.id)?.dataUrl || null,
         })
         setProgress(100)
         if (res.success) {
@@ -269,6 +256,8 @@ export default function MultiFormatExportModal({
             formatKey: preset.key,
             projectName: recording.projectName || 'Proyecto_General',
             cropMode,
+            // v3.4.6: portada (attached_pic) del preset de esta iteración.
+            coverDataUrl: (thumbnails || []).find(t => t.id === preset.id)?.dataUrl || null,
           })
           if (!exportResult?.success) throw new Error(exportResult?.error || `No se pudo exportar ${preset.label}.`);
           setProgress(100)
@@ -791,34 +780,10 @@ export default function MultiFormatExportModal({
                     )}
                   </button>
 
-                  {/* BOTÓN DESCARGAR MINIATURA / PORTADA JPG */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      downloadThumbnailForPreset(preset)
-                    }}
-                    disabled={isBusy}
-                    style={{
-                      background: 'rgba(255, 255, 255, 0.04)',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      color: '#94a3b8',
-                      borderRadius: 6,
-                      padding: '4px 8px',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5,
-                      transition: 'all 0.15s',
-                    }}
-                    title={`Descargar portada JPG para ${preset.label}`}
-                  >
-                    <ImageIcon size={12} />
-                    <span>Miniatura JPG</span>
-                  </button>
+                  {/* v3.4.6 (orden de producto): SIN botón de miniatura.
+                      La miniatura ya no se descarga como JPG suelto: viaja
+                      como PORTADA (attached_pic) dentro del video
+                      exportado (coverDataUrl en exportSocialFormat). */}
                 </div>
               </div>
             )

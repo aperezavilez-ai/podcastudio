@@ -1242,6 +1242,13 @@ function PodcastStudioApp() {
   // (iniciar/detener desde los botones) para que el vigilante no las
   // confunda con una muerte del motor.
   const nativeBusyRef = useRef(false);
+  // v3.4.6: ranura de programa que el motor tomó al confirmar la sesión
+  // nativa en curso. Mientras la sesión vive, el tally/monitor de la UI
+  // no puede mudarse a otra cámara (divergencia pantalla↔motor del
+  // juicio v3.4.5: la pantalla enseñaba la Steren y el motor grababa la
+  // EasyCamera). Lo arman confirmarTransmisionNativa/confirmarGrabacionNativa
+  // y lo vigila el efecto candado tras el vigilante.
+  const nativeSessionProgramRef = useRef(null);
   const nativeStreamPendingRef = useRef(null);
   const nativeRecordPendingRef = useRef(null);
   const nativePendingSeqRef = useRef(0);
@@ -1307,6 +1314,7 @@ function PodcastStudioApp() {
   // motor muere a mitad de sesión sin orden de parada.
   // ==========================================================================
   const confirmarTransmisionNativa = () => {
+    nativeSessionProgramRef.current = activeCamRef.current || 1;
     const pend = nativeStreamPendingRef.current;
     if (!pend) return;
     if (pend.checkTimer) clearTimeout(pend.checkTimer);
@@ -1319,10 +1327,14 @@ function PodcastStudioApp() {
     setActiveLiveDestinations(nativeStreamTargetsRef.current);
     setShowStreamModal(false);
     setNativeNotice('');
+    // v3.4.6: una transmisión CONFIRMADA limpia el error persistente que el
+    // vigilante dejó en la banda tras una muerte de sesión anterior.
+    setNativeStreamError('');
     showToast(`Transmitiendo con el motor nativo a ${nativeStreamTargetsRef.current.length} destino(s).`, 'success');
   };
 
   const confirmarGrabacionNativa = () => {
+    nativeSessionProgramRef.current = activeCamRef.current || 1;
     const pend = nativeRecordPendingRef.current;
     if (!pend) return;
     if (pend.checkTimer) clearTimeout(pend.checkTimer);
@@ -1482,6 +1494,30 @@ function PodcastStudioApp() {
     return { opts: { cameraName: comp.etiquetaPrograma, sources: comp.sources, programIndex: 0 } };
   };
 
+  // v3.4.6 — AVISO DE PISO 1080 ANTES DE ARRANCAR. En el juicio de la
+  // v3.4.5 la grabación salió 720p porque la PGM era la EasyCamera y el
+  // único rastro fue una línea «declarado» en el log que Luis nunca vio:
+  // la sesión grabó exactamente la cámara de programa (correcto), pero
+  // nadie le avisó EN PANTALLA que saldría bajo el piso de 1080. La
+  // altura se lee de la pista viva de la ranura de programa; si no hay
+  // pista, de la meta guardada al conectar la cámara.
+  const alturaConocidaPrograma = (slotIdx) => {
+    const stream = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
+    const track = stream?.getVideoTracks?.()[0];
+    return track?.getSettings?.()?.height || cameraMetaRef.current?.[slotIdx]?.videoInfo?.height || 0;
+  };
+
+  const avisarPiso1080SiAplica = (prep) => {
+    if (!prep?.opts) return;
+    const slotIdx = (activeCamRef.current || 1) - 1;
+    const etiqueta = prep.opts.cameraName || prep.opts.sources?.[0] || '';
+    const h = alturaConocidaPrograma(slotIdx);
+    if (h > 0 && h < 1080) {
+      showToast(`La cámara de programa (CAM ${slotIdx + 1}${etiqueta ? ` · ${etiqueta}` : ''}) está entregando ${h}p: la sesión saldrá en ${h}p, por debajo del piso de 1080 del producto.`, 'warning', 9000);
+      try { window.electronAPI?.nativeEngine?.logDiagnostic?.(`aviso de piso: programa CAM ${slotIdx + 1} a ${h}p`); } catch (e) {}
+    }
+  };
+
   const iniciarGrabacionNativa = async () => {
     const bridge = window.electronAPI?.nativeEngine;
     if (!bridge) return;
@@ -1520,6 +1556,7 @@ function PodcastStudioApp() {
       showToast(prep.errorPrograma, 'error', 9000);
       return;
     }
+    avisarPiso1080SiAplica(prep);
     nativeBusyRef.current = true;
     try {
       setNativeNotice(subiendo
@@ -1681,6 +1718,7 @@ function PodcastStudioApp() {
       showToast(prep.errorPrograma, 'error', 9000);
       return;
     }
+    avisarPiso1080SiAplica(prep);
     nativeBusyRef.current = true;
     try {
       setNativeStreamError('');
@@ -1837,6 +1875,13 @@ function PodcastStudioApp() {
       isStreamingRef.current = false;
       setIsStreaming(false);
       setActiveLiveDestinations([]);
+      // v3.4.6: el fallo de sesión NO puede depender de un toast de 8 s que
+      // el usuario no ve (juicio v3.4.5: estaba en Chrome y la app decía
+      // «transmitiendo» con el motor muerto). El error queda PERSISTENTE en
+      // la banda (nativeStreamError) hasta que una transmisión confirmada
+      // lo limpie, y el hecho queda registrado en el log del motor.
+      setNativeStreamError(st.lastError || 'El motor nativo se detuvo sin aviso.');
+      try { window.electronAPI?.nativeEngine?.logDiagnostic?.(`sesión nativa terminada sin orden de parada: ${st.lastError || st.phase}`); } catch (e) {}
       showToast(`La transmisión se detuvo: ${st.lastError || 'el motor nativo se detuvo sin aviso.'}`, 'error', 8000);
     }
     if (nativeFlagsRef.current.forRecord && isRecordingRef.current) {
@@ -1845,6 +1890,10 @@ function PodcastStudioApp() {
       setIsRecording(false);
       setRecordingTime(0);
       recordingStartTimeRef.current = null;
+      // v3.4.6: mismo criterio que en transmisión — aviso persistente en la
+      // banda y registro del hecho, no solo el toast efímero.
+      setNativeNotice(`La grabación se detuvo: ${st.lastError || 'el motor nativo se detuvo sin aviso.'}`);
+      try { window.electronAPI?.nativeEngine?.logDiagnostic?.(`sesión nativa terminada sin orden de parada: ${st.lastError || st.phase}`); } catch (e) {}
       showToast(`La grabación se detuvo: ${st.lastError || 'el motor nativo se detuvo sin aviso.'}`, 'error', 8000);
     }
   }, [nativeEngineState]);
@@ -2370,6 +2419,34 @@ function PodcastStudioApp() {
   const [virtualBg, setVirtualBg] = useState('https://images.unsplash.com/photo-1598550476439-6847785fce6b?auto=format&fit=crop&w=1920&q=80');
 
   const [isStreaming, setIsStreaming] = useState(false);
+
+  // ==========================================================================
+  // v3.4.6 — CANDADO DE PROGRAMA EN SESIÓN NATIVA. El motor toma la
+  // cámara de programa AL INICIAR y no la cambia a mitad de sesión; en
+  // el juicio v3.4.5 la UI movió el tally/monitor a otra cámara durante
+  // la grabación y Luis creyó grabar la Steren mientras el motor
+  // grababa la EasyCamera. Mientras la sesión nativa viva, cualquier
+  // cambio de cámara activa se revierte a la que el motor tomó, con
+  // aviso. Al terminar la sesión el candado se suelta.
+  // OJO DE ORDEN: estos efectos viven DESPUÉS de las declaraciones de
+  // isRecording/isStreaming/activeCam a propósito — un useEffect evalúa
+  // su arreglo de dependencias DURANTE el render, y referenciar un
+  // useState declarado más abajo es zona muerta temporal (ReferenceError
+  // al arrancar). La primera construcción de la v3.4.6 los traía antes
+  // de isStreaming y la app no abría; la batería lo vigila.
+  // ==========================================================================
+  useEffect(() => {
+    const prog = nativeSessionProgramRef.current;
+    if (!prog) return;
+    if (!isRecording && !isStreaming) return;
+    if (activeCam === prog) return;
+    setActiveCam(prog);
+    showToast('Durante la sesión nativa la cámara de programa no cambia: es la que el motor tomó al iniciar. Detén la sesión para cambiarla.', 'warning', 6000);
+  }, [activeCam, isRecording, isStreaming]);
+
+  useEffect(() => {
+    if (!isRecording && !isStreaming) nativeSessionProgramRef.current = null;
+  }, [isRecording, isStreaming]);
   const [streamDestStatuses, setStreamDestStatuses] = useState({});
   const streamDestStatusesRef = useRef({});
   const [isStreamStarting, setIsStreamStarting] = useState(false);
@@ -5330,6 +5407,19 @@ function PodcastStudioApp() {
       const errMsg = lastError?.message || '';
       logger.error("Error al abrir cámara USB:", errName, errMsg);
       if (errName === 'NotReadableError' || errMsg.includes('Device in use') || errMsg.includes('could not start')) {
+        // v3.4.6: antes de culpar a «otra ventana», comprobar si la cámara
+        // la tiene el PROPIO motor nativo de PodcastStudio. En el juicio
+        // v3.4.5 el mensaje salió mientras la Steren estaba dentro del
+        // motor grabando: el mensaje mentía sobre la causa y Luis buscó
+        // una ventana que no existía. Dos evidencias bastan: la cámara
+        // sigue registrada como liberada al motor, o la fase del motor
+        // es de sesión en curso y sus fuentes la nombran.
+        const enMotor = Object.values(nativeReleasedCamsRef.current || {}).some((info) => info && ((deviceId && info.deviceId === deviceId) || (label && info.label === label)));
+        const faseMotor = nativeStateRef.current?.phase;
+        const enSesion = ['grabando', 'transmitiendo', 'grabando-transmitiendo'].includes(faseMotor) && (nativeStateRef.current?.sourceNames || []).includes(label);
+        if (enMotor || enSesion) {
+          throw new Error(`La cámara "${label || 'USB'}" está en uso por el motor nativo de PodcastStudio (hay una grabación o transmisión en curso). Detén la sesión para liberarla.`);
+        }
         throw new Error(`La cámara "${label || 'USB'}" está bloqueada o en uso por otra ventana en tu PC (ej. Chrome con Facebook Live, Zoom o la app Cámara de Windows). Ciérrala en esa ventana para que PodcastStudio pueda tomarla.`);
       }
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {

@@ -100,19 +100,33 @@ function argsDeCodificador(encoder, kbps) {
 }
 
 // buildExportArgs({ sourcePath, outPath, formatKey, cropMode, encoder,
-// sourceWidth, sourceHeight }) → { args, filter, useComplex, suffix,
-// width, height, copy, codecKey }.
+// sourceWidth, sourceHeight, coverPath? }) → { args, filter, useComplex,
+// suffix, width, height, copy, codecKey }.
 //
 // CASO COPIA: formatKey 16:9/16:9_yt + modo smart-crop + la fuente mide
 // EXACTAMENTE 1920×1080 → -c copy + faststart (el entregable 16:9 ES el
 // máster remuxado; no hay segunda copia del máster en ningún caso).
+//
+// PORTADA (v3.4.6): con coverPath, la imagen entra como segunda entrada
+// y se mapea como flujo de vídeo 1 con disposición attached_pic: la
+// miniatura vive SOLO como portada del video exportado (orden de
+// producto: fuera los JPG sueltos). Sin coverPath, los argumentos son
+// byte-idénticos a los históricos.
 function buildExportArgs(opciones) {
   const o = opciones || {};
   const mode = o.cropMode || 'smart-crop';
   const f = filtroParaFormato(o.formatKey, mode);
+  const cover = o.coverPath || null;
   const es16x9 = o.formatKey === '16:9' || o.formatKey === '16:9_yt';
   const mismaMedida = o.sourceWidth === f.width && o.sourceHeight === f.height;
   if (es16x9 && mode === 'smart-crop' && mismaMedida) {
+    if (cover) {
+      return {
+        args: ['-y', '-i', o.sourcePath, '-i', cover, '-map', '0:v', '-map', '0:a?', '-map', '1:v', '-c', 'copy', '-disposition:v:1', 'attached_pic', '-movflags', '+faststart', o.outPath],
+        filter: '', useComplex: false, suffix: f.suffix, width: f.width, height: f.height,
+        copy: true, codecKey: 'copy|faststart|cover',
+      };
+    }
     return {
       args: ['-y', '-i', o.sourcePath, '-c', 'copy', '-movflags', '+faststart', o.outPath],
       filter: '', useComplex: false, suffix: f.suffix, width: f.width, height: f.height,
@@ -122,11 +136,24 @@ function buildExportArgs(opciones) {
   const encoder = FFMPEG_ENCODER_LADDER.includes(o.encoder) ? o.encoder : 'libx264';
   const kbps = bitrateKbpsParaTamano(f.width, f.height);
   const args = ['-y', '-i', o.sourcePath];
-  if (f.useComplex) args.push('-filter_complex', f.filter, '-map', '[vout]', '-map', '0:a?');
-  else args.push('-vf', f.filter);
+  if (cover) args.push('-i', cover);
+  if (f.useComplex) {
+    args.push('-filter_complex', f.filter, '-map', '[vout]', '-map', '0:a?');
+    if (cover) args.push('-map', '1:v');
+  } else if (cover) {
+    args.push('-vf', f.filter, '-map', '0:v', '-map', '0:a?', '-map', '1:v');
+  } else {
+    args.push('-vf', f.filter);
+  }
+  // Con portada, los ajustes del codificador se ciñen al flujo de vídeo
+  // 0 (el programa): el flujo 1 (la imagen) va en copia tal cual.
+  let codecArgs = [...argsDeCodificador(encoder, kbps), '-pix_fmt', 'yuv420p'];
+  if (cover) {
+    codecArgs = codecArgs.map((a) => (a === '-c:v' ? '-c:v:0' : a === '-pix_fmt' ? '-pix_fmt:v:0' : a));
+    codecArgs.push('-c:v:1', 'copy', '-disposition:v:1', 'attached_pic');
+  }
   args.push(
-    ...argsDeCodificador(encoder, kbps),
-    '-pix_fmt', 'yuv420p',
+    ...codecArgs,
     '-c:a', 'copy',
     '-movflags', '+faststart',
     o.outPath,
@@ -134,7 +161,7 @@ function buildExportArgs(opciones) {
   return {
     args, filter: f.filter, useComplex: f.useComplex, suffix: f.suffix,
     width: f.width, height: f.height, copy: false,
-    codecKey: `${encoder}|br${kbps}|yuv420p|audio-copy|faststart`,
+    codecKey: `${encoder}|br${kbps}|yuv420p|audio-copy|faststart${cover ? '|cover' : ''}`,
   };
 }
 
