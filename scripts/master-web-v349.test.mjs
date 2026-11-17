@@ -35,6 +35,14 @@ test('las baldosas persistentes de programa siguen siendo el camino del máster'
   assert.match(app, /<VideoTile \{\.\.\.getTileProps\(id\)\} className="w-full h-full" \/>/);
 });
 
+test('el compuesto del canvas solo cubre el máster con sesión viva o transición', () => {
+  assert.match(
+    app,
+    /\{!enModoMotor && \(isRecording \|\| isStreaming \|\| isoRecordingEnabled \|\| isTransitioning\) && <MasterProgramMonitor \/>\}/
+  );
+  assert.doesNotMatch(app, /\{!enModoMotor && <MasterProgramMonitor \/>\}/);
+});
+
 test('el despacho de rutas no cambia: el mando y la cámara remota son superficies aparte', () => {
   assert.match(main, /isStudioRemote \? <StudioRemoteControl \/>/);
   assert.match(main, /isRemoteCam \? <RemoteCam \/>/);

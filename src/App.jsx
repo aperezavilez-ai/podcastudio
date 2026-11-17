@@ -6442,8 +6442,14 @@ function PodcastStudioApp() {
             v3.3.0 D1/D3: en modo motor el canvas no compone (dieta), así
             que el monitor de canvas no se monta: el programa se ve en
             los VideoTile directos y en la ventana nativa de vista
-            previa. */}
-        {!enModoMotor && <MasterProgramMonitor />}
+            previa.
+            v3.4.9-web: el compuesto SOLO cubre con sesión viva (grabar,
+            transmitir, ISO o transición en curso). En reposo el monitor
+            es la baldosa directa: el compuesto en reposo llegaba tarde
+            y con barrido (medido por Lu en su reproducción y visto por
+            Luis en la web: «muy retrazado y con barrido»), y en reposo
+            no aporta nada — es la misma cámara de programa sin componer. */}
+        {!enModoMotor && (isRecording || isStreaming || isoRecordingEnabled || isTransitioning) && <MasterProgramMonitor />}
         {/* v3.4.8: en sesión nativa viva, el monitor máster enseña la
             señal DEL MOTOR (los fotogramas JPEG que bombea por IPC)
             en el lugar del vídeo: la ranura de programa está liberada

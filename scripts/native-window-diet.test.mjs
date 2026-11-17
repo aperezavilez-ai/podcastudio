@@ -182,7 +182,9 @@ test('v3.3.0 D1: la cadena heredada conserva el bucle — startBroadcastEngine l
 });
 
 test('v3.3.0 D1: en modo motor el monitor de programa por canvas no se monta', () => {
-  assert.ok(appSource.includes('{!enModoMotor && <MasterProgramMonitor />}'),
+  // La compuerta !enModoMotor sigue mandando (D1 intacta); la v3.4.9-web
+  // suma la exigencia de sesión viva o transición para montar el compuesto.
+  assert.ok(appSource.includes('{!enModoMotor && (isRecording || isStreaming || isoRecordingEnabled || isTransitioning) && <MasterProgramMonitor />}'),
     'MasterProgramMonitor queda fuera en modo motor: mandan los VideoTile directos');
 });
 
