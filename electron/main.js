@@ -229,8 +229,8 @@ function createWindow() {
       if (!mainWindow.isVisible()) {
         mainWindow.maximize();
         mainWindow.show();
-        mainWindow.focus();
       }
+      mainWindow.focus();
       try {
         fs.writeFileSync(readySignalPath, '1', 'utf8');
       } catch (e) {}
@@ -251,6 +251,16 @@ function createWindow() {
   mainWindow.webContents.once('did-finish-load', () => {
     console.log('[Main] did-finish-load fired');
     showWindowSafely();
+    // Autoprueba automática del Motor PodcastStudio (v3.0.0): a los
+    // 2,5 s de cargar la UI, solo si no hay streaming ni grabación en
+    // curso. Un fallo de la autoprueba jamás debe romper el arranque.
+    setTimeout(() => {
+      try {
+        if (!streamingSessionActive && !currentRecordingPath) {
+          programCore.runSelfTest({ durationMs: 3000 }).catch(() => {});
+        }
+      } catch (e) {}
+    }, 2500);
   });
 
   // Temporizador de respaldo garantizado ultra-rápido por si no disparan los eventos
@@ -2893,6 +2903,12 @@ function appendStreamLog(line) {
 // El instrumento NO cambia ningún comportamiento: ni gobernadores nuevos
 // ni toques al overlay; solo observa y anota.
 // ============================================================================
+// v3.4.5 (entrega de árbol completo, orden de Luis del 2026-11-16;
+// ÚNICO cambio en main.js en esta versión además del handler de la
+// v3.4.4): «ranura» entra en la lista — las decisiones de ranura se
+// emiten con ese prefijo desde la era v3.3.x y el filtro las descartó
+// en silencio desde entonces; el instrumento nació muerto y el fallo
+// del retorno de cámara de la v3.4.4 no dejó ni una línea en el log.
 const DIAG_PING_PREFIXES = new Set(['foco', 'muestra', 'prompter', 'ranura']);
 let ventanaDiagStarted = false;
 let ventanaDiagHeartbeat = null;

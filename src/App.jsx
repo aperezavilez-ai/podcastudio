@@ -1250,10 +1250,13 @@ function PodcastStudioApp() {
   const [nativeNotice, setNativeNotice] = useState('');
   const [nativeStreamError, setNativeStreamError] = useState('');
   const nativeGstAvailable = nativeEngineState?.gstInstalled === true;
-  // v3.4.9: Arquitectura OBS Studio unificada. La captura de cámaras es centralizada
-  // y nativa en Chromium (sin procesos secundarios compitiendo por el bus UVC), garantizando
-  // compatibilidad universal con cualquier cámara, cero desface y fluidez total.
-  const enModoMotor = false;
+  const nativeGstUnavailable = nativeEngineState?.gstInstalled === false;
+  // v3.3.0: «modo motor» — la condición vigente que ya elige la cadena
+  // nativa en los botones: GStreamer presente y sin grabación ISO (con
+  // ISO manda la cadena heredada). Gobierna la dieta de la ventana (D1),
+  // y el monitor de programa. (La banda D3 bajo el programa se eliminó
+  // en la v3.3.2 por orden de Luis: el recuadro máster queda limpio.)
+  const enModoMotor = nativeGstAvailable && !isoRecordingEnabled;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -1453,15 +1456,22 @@ function PodcastStudioApp() {
   // que el motor la empareje (o se niegue) en vez de elegir otra por
   // defecto.
   const prepararFuentesSesionNativa = () => {
-    let comp = componerFuentesLocalesNativas();
+    const comp = componerFuentesLocalesNativas();
     if (!comp.programa) {
-      const slotIdx = (activeCamRef.current || 1) - 1;
-      const meta = cameraMetaRef.current?.[slotIdx];
-      const streamP = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
-      const etiqueta = meta?.label || meta?.videoInfo?.label || (streamP?.getVideoTracks?.()[0]?.label) || (localStreamRef.current?.getVideoTracks?.()[0]?.label) || null;
-      if (etiqueta) {
-        return { opts: { cameraName: etiqueta, sources: [etiqueta], programIndex: 0 } };
-      }
+      // v3.4.4: el rechazo queda en el streaming.log con el estado de
+      // la composición. Hasta la v3.4.3 solo vivía en un aviso de 9 s
+      // en pantalla: el fallo del traspaso grabar→transmitir no dejó
+      // ni una línea en el registro y fue indiagnosticable desde él.
+      try {
+        const slotIdx = (activeCamRef.current || 1) - 1;
+        const streamP = slotStreamsRef.current?.[slotIdx] || (slotIdx === 0 ? localStreamRef.current : null);
+        const pistasP = streamP?.getVideoTracks?.() || [];
+        const detalle = `rechazo de arranque: la cámara de programa no compuso en la ventana. ranura=${slotIdx + 1}`
+          + ` meta.tipo=${cameraMetaRef.current?.[slotIdx]?.type || '—'} meta.etiqueta=${cameraMetaRef.current?.[slotIdx]?.label || '—'}`
+          + ` stream=${streamP ? 'sí' : 'no'} pistas=${pistasP.length ? pistasP.map((t) => t.readyState).join(',') : '—'}`
+          + ` liberada=${nativeReleasedCamsRef.current?.[slotIdx]?.label || '—'} faseMotor=${nativeStateRef.current?.phase || '—'}`;
+        window.electronAPI?.nativeEngine?.logDiagnostic?.(detalle);
+      } catch (e) {}
       return {
         errorPrograma: `La cámara de programa (CAM ${activeCamRef.current || 1}) no está disponible para el motor nativo: no tiene señal local conectada. La sesión no se inició y no se sustituyó otra cámara.`,
       };
@@ -1576,8 +1586,6 @@ function PodcastStudioApp() {
   const detenerGrabacionNativa = async () => {
     const bridge = window.electronAPI?.nativeEngine;
     if (!bridge) return;
-    if (nativeRecordPendingRef.current?.lanzando || isStartingRecording) return;
-    if (Date.now() - recordingStartTimeRef.current < 2000) return;
     cancelarPendientesNativos();
     nativeBusyRef.current = true;
     const seguirTransmitiendo = nativeFlagsRef.current.forStream;
@@ -1587,10 +1595,7 @@ function PodcastStudioApp() {
     try {
       try { await bridge.stop(); } catch (e) {}
       const st = await esperarMotorApagado();
-      const pathGrabado = st?.outFile || st?.validation?.path;
-      if (st?.validation?.valid || (pathGrabado && (st?.validation?.bytes > 0 || !st?.lastError))) {
-        entregarMasterNativoAlModal(st);
-      } else if (pathGrabado) {
+      if (st?.validation?.valid) {
         entregarMasterNativoAlModal(st);
       } else {
         showToast(`El máster nativo no superó la validación${st?.lastError ? `: ${st.lastError}` : ''}. Revisa el panel Motor Nativo.`, 'error', 8000);
@@ -1771,7 +1776,7 @@ function PodcastStudioApp() {
     isStreamingRef.current = false;
     setIsStreaming(false);
     setActiveLiveDestinations([]);
-    if (conGrabacion && (st?.validation?.valid || st?.outFile)) {
+    if (conGrabacion && st?.validation?.valid) {
       // La parada también cerró y validó el máster en curso: se entrega
       // al modal y la grabación CONTINÚA en un máster nuevo (declarado).
       entregarMasterNativoAlModal(st);
@@ -1857,8 +1862,8 @@ function PodcastStudioApp() {
   // Al salir del modo motor (sin GStreamer, o con ISO) la dieta se
   // levanta y los caminos heredados componen exactamente como hoy.
   useEffect(() => {
-    try { setNativeWindowDiet(false); } catch (e) {}
-  }, []);
+    try { setNativeWindowDiet(enModoMotor); } catch (e) {}
+  }, [enModoMotor]);
 
   // D2: liberación SIN foto (v3.4.0). Al confirmarse una sesión nativa
   // (fases de marcha), cada cámara LOCAL de la ventana cuyo nombre
@@ -1894,12 +1899,17 @@ function PodcastStudioApp() {
   const [nativeReleasedTiles, setNativeReleasedTiles] = useState({});
   const nativeReleasedCamsRef = useRef({});
   const reacquireAttemptsRef = useRef({});
+  // v3.4.5 (H1): ranuras con una readquisición ASÍNCRONA en vuelo. Sin
+  // esta marca, el vigilante (cada 2 s) volvía a procesar la misma
+  // cámara mientras su apertura anterior seguía pendiente: doble
+  // conteo de intentos y riesgo de doble apertura del dispositivo.
+  const reacquireInFlightRef = useRef(new Set());
 
   useEffect(() => {
-    // v3.4.7: Desactivado permanentemente. Las cámaras NUNCA se liberan ni se apagan.
-    // Todas las cámaras (USB, WiFi, celulares remotos) se conservan 100% activas y
-    // estables en su ranura original sin pantallas negras ni rótulos de error.
-    return undefined;
+    const st = nativeEngineState;
+    if (!st) return undefined;
+    const phase = st.phase;
+    const FASES_MARCHA_NATIVAS = ['vista-previa', 'grabando', 'transmitiendo', 'grabando-transmitiendo'];
 
     const readquirirLiberadas = () => {
       const todasEntradas = Object.entries(nativeReleasedCamsRef.current);
@@ -1913,15 +1923,21 @@ function PodcastStudioApp() {
       // y el vigilante de abajo la consume cada 2 s).
       const faseAhora = nativeStateRef.current?.phase;
       const entradas = [];
-      const retenidas = {};
+      // v3.4.5 (H2): la contabilidad «retenidas» de la v3.4.0 se
+      // construía en cada pasada y nadie la leía jamás — fuera. Las
+      // cámaras con intentos agotados simplemente no entran en esta
+      // pasada; su registro de liberada queda intacto, como siempre.
       for (const [slotKey, info] of todasEntradas) {
         const slotIdx = Number(slotKey);
+        // v3.4.5 (H1): una cámara cuya apertura sigue en vuelo no se
+        // reprocesa ni quema otro intento en esta pasada.
+        if (reacquireInFlightRef.current.has(slotIdx)) continue;
         const decision = decidirReintentoReadquisicion({
           fase: faseAhora,
           intentos: entradaIntentos(reacquireAttemptsRef.current, slotIdx).count,
           maxIntentos: REACQUIRE_MAX_ATTEMPTS,
         });
-        if (decision === 'imposible') { retenidas[slotKey] = info; continue; }
+        if (decision === 'imposible') continue;
         reacquireAttemptsRef.current = sumarIntentoReadquisicion(reacquireAttemptsRef.current, slotIdx);
         entradas.push([slotKey, info]);
       }
@@ -1968,6 +1984,9 @@ function PodcastStudioApp() {
         const destino = elegirRanuraReadquisicion({
           ranuraOriginal: slotIdx,
           slotsCount: camSlotsRef.current?.length || 12,
+          // v3.4.5: la cámara que vuelve se identifica; su propia meta
+          // residual no la bloquea de su ranura (ver remoteCameraSlots).
+          requestingDeviceId: info?.deviceId || undefined,
           ...fuentesAhora(),
         });
         if (destino.slot === null) {
@@ -1976,7 +1995,7 @@ function PodcastStudioApp() {
           continue;
         }
         const destinoIdx = destino.slot;
-        const ocupacionPedida = fuentesDeOcupacion(slotIdx, fuentesAhora()).join(',') || 'libre';
+        const ocupacionPedida = fuentesDeOcupacion(slotIdx, { ...fuentesAhora(), requestingDeviceId: info?.deviceId || undefined }).join(',') || 'libre';
         reservadas[destinoIdx] = { deviceId: info?.deviceId || 'readquiriendo', label: info?.label || '' };
         ventanaDiagSend('ranura', `camino=readquisición-motor camara="${info?.label || ''}" pedida=CAM ${slotIdx + 1} ocupacionPedida=[${ocupacionPedida}] decision=${destino.reubicada ? 'reubicar' : 'retornar'} destino=CAM ${destinoIdx + 1}`);
         if (destino.reubicada) {
@@ -1987,10 +2006,14 @@ function PodcastStudioApp() {
           // probado (handleUsbConnect -> openProvenUsbStream), que ya
           // registra la cámara completa (stream + cameraMeta) y se
           // niega a pisar una pista viva de otro dispositivo.
+          // v3.4.5 (H1): la ranura queda marcada en vuelo hasta que la
+          // apertura se asienta (éxito, fallo o excepción).
+          reacquireInFlightRef.current.add(slotIdx);
           try {
             const p = handleUsbConnect(info.deviceId, destinoIdx, info.label);
             if (p?.then) {
               p.then((streamRes) => {
+                reacquireInFlightRef.current.delete(slotIdx);
                 const live = streamRes?.getVideoTracks?.()?.some((t) => t && t.readyState === 'live');
                 if (live) {
                   const sinEsta = { ...nativeReleasedCamsRef.current };
@@ -2006,17 +2029,22 @@ function PodcastStudioApp() {
                 } else {
                   restaurarRegistro('la pista no está viva tras la apertura USB');
                 }
-              }).catch(() => restaurarRegistro('la apertura USB falló'));
+              }).catch(() => { reacquireInFlightRef.current.delete(slotIdx); restaurarRegistro('la apertura USB falló'); });
             } else if (p?.catch) {
-              p.catch(() => restaurarRegistro('la apertura USB falló'));
+              p.catch(() => { reacquireInFlightRef.current.delete(slotIdx); restaurarRegistro('la apertura USB falló'); });
+            } else {
+              reacquireInFlightRef.current.delete(slotIdx);
             }
           } catch (e) {
+            reacquireInFlightRef.current.delete(slotIdx);
             restaurarRegistro('la apertura USB falló');
           }
         } else {
           // Sin deviceId guardado: reapertura directa con el
           // getUserMedia con timeout existente (respaldo declarado).
-          getUserMediaWithTimeout({ video: true, audio: false }, 2800).then((stream) => {
+          reacquireInFlightRef.current.add(slotIdx);
+          getUserMediaWithTimeout({ video: true, audio: false }).then((stream) => {
+            reacquireInFlightRef.current.delete(slotIdx);
             if (!stream) { restaurarRegistro('el respaldo no entregó señal'); return; }
             // Re-chequeo EN EL MOMENTO de escribir (v3.3.4): durante
             // la espera asíncrona alguien pudo ocupar el destino
@@ -2028,6 +2056,7 @@ function PodcastStudioApp() {
               const re = elegirRanuraReadquisicion({
                 ranuraOriginal: escritura,
                 slotsCount: camSlotsRef.current?.length || 12,
+                requestingDeviceId: info?.deviceId || undefined,
                 ...fuentesAhora(),
               });
               if (re.slot === null) {
@@ -2064,7 +2093,7 @@ function PodcastStudioApp() {
               if (escritura !== slotIdx) delete next[escritura];
               return next;
             });
-          }).catch(() => restaurarRegistro('el respaldo falló'));
+          }).catch(() => { reacquireInFlightRef.current.delete(slotIdx); restaurarRegistro('el respaldo falló'); });
         }
       }
     };
@@ -4356,11 +4385,17 @@ function PodcastStudioApp() {
   //  - 'webm': el MediaRecorder histórico del motor (VP8) alimenta el
   //    núcleo, que transcodifica UNA vez (h264_mf primero) y reparte.
   //  - Sin Electron ('web'): chunks en memoria para descarga, como antes.
-  const programFlowRef = useRef({ mode: 'webm', pump: null, audioRecorder: null });
+  const programFlowRef = useRef({ mode: null, pump: null, audioRecorder: null });
 
   const decideProgramFlowMode = async () => {
     if (!window.api) return 'web';
-    return 'webm';
+    if (programFlowRef.current.mode) return programFlowRef.current.mode;
+    try {
+      const support = await probeProgramEncoderSupport(programProfileId);
+      return support.supported ? 'webcodecs' : 'webm';
+    } catch {
+      return 'webm';
+    }
   };
 
   // v3.0.1: el modo EFECTIVO del flujo (tras el posible volteo a WebM)
@@ -4478,7 +4513,8 @@ function PodcastStudioApp() {
   const handleMasterChunk = (buffer) => {
     // Si el flujo está en WebCodecs, el programa se envía exclusivamente vía sendProgramVideoChunk/AudioChunk
     if (programFlowRef.current.mode === 'webcodecs') return;
-    if (window.api?.sendStreamChunk) {
+    if (programFlowRef.current.mode !== 'webm' && !selfTestFlowRef.current) return;
+    if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
     // v2.0.0: con Electron la grabación ya NO recibe chunks por aquí: es
@@ -4496,7 +4532,6 @@ function PodcastStudioApp() {
 
   const handleRecord = async () => {
     if (recordingStopPendingRef.current || isCancelingRecordingRef.current) return;
-    if (nativeRecordPendingRef.current || isStartingRecording) return;
     if (recordingStartPendingRef.current && !isRecordingRef.current) {
       if (Date.now() - recordingStartPendingTimeRef.current < 4000) {
         return;
@@ -4509,10 +4544,26 @@ function PodcastStudioApp() {
       dispatchRemoteCommand('TOGGLE_RECORD');
       return;
     }
-    // v3.4.6: La grabación Master graba la salida compuesta de programa
-    // (switcher, cintillos, logos y mezcla de audio) a través del motor
-    // broadcast y el núcleo de programa. Las cámaras se conservan activas
-    // en Chromium sin desconexión, sin pantallas negras ni bloqueos de ranura.
+    // HITO 3 (v3.2.0): con GStreamer disponible, el botón gobierna el
+    // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
+    // grabación ISO activa manda la cadena anterior, que es la que sabe
+    // grabar por cámara (declarado en el LEEME del hito).
+    // v3.4.2: restaurado el gobierno nativo del botón (fc014aa lo había
+    // desviado a la cadena heredada, cuyo flujo nunca llega al núcleo:
+    // la grabación moría sin rangos; ver LEEME-v342).
+    if (window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
+      if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
+        await detenerGrabacionNativa();
+        return;
+      }
+      if (!isRecordingRef.current && nativeGstAvailable) {
+        await iniciarGrabacionNativa();
+        return;
+      }
+      if (!isRecordingRef.current && nativeGstUnavailable) {
+        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
+      }
+    }
     if (!isRecordingRef.current) {
       try {
         setIsStartingRecording(true);
@@ -4524,12 +4575,6 @@ function PodcastStudioApp() {
           // Modo web: si el motor ya estaba activo, su cabecera WebM es el
           // primer fragmento del arreglo de descarga.
           try { const h = getActiveInitHeader(); if (h) recordingChunksRef.current.push(h); } catch {}
-        }
-        if (window.api?.sendStreamChunk) {
-          try {
-            const h = getActiveInitHeader();
-            if (h) window.api.sendStreamChunk(h);
-          } catch {}
         }
         setRecordingTime(0);
         setIsRecordingPaused(false);
@@ -4902,6 +4947,17 @@ function PodcastStudioApp() {
         return;
       }
 
+      // HITO 3 (v3.2.0): con GStreamer disponible, la transmisión la
+      // hace el MOTOR NATIVO con las URL que YA compuso
+      // buildStreamDestinations (servidor+clave una sola vez). Si el
+      // motor no está, aviso visible y cadena anterior.
+      if (window.api && nativeGstAvailable) {
+        await iniciarTransmisionNativa(activeTargets);
+        return;
+      }
+      if (window.api && nativeGstUnavailable) {
+        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
+      }
 
       // 1. Asegurar que el compositor broadcast esté activo y generando el
       // Master, con el flujo del núcleo v2.0.0 decidido (WebCodecs si la
@@ -4944,11 +5000,30 @@ function PodcastStudioApp() {
       if (window.api) {
         isStreamStartingRef.current = true;
         setIsStreamStarting(true);
+        let nativeStarted = false;
+
+        // FASE 4: Iniciar emisión directa con codificación por hardware si está habilitado
+        if (isNativeEngineEnabled() && window.api.nativeEngine) {
+          try {
+            const nativeRes = await startNativeEngineBroadcast(activeTargets, getNativeEngineConfig());
+            if (nativeRes?.success) {
+              nativeStarted = true;
+            } else if (!FEATURE_FLAGS.NATIVE_ENGINE_FALLBACK) {
+              throw new Error(nativeRes?.error || 'Error iniciando motor nativo');
+            }
+          } catch (neErr) {
+            logger.warn('[handleStream] Fallback automático a pipeline v1.3.2:', neErr);
+          }
+        }
+
         try {
-          const res = await window.api.startStreaming({
-            destinations: activeTargets,
-          });
-          if (res.success) {
+          let res = { success: true };
+          if (!nativeStarted) {
+            res = await window.api.startStreaming({
+              destinations: activeTargets,
+            });
+          }
+          if (res.success || nativeStarted) {
             isStreamStartingRef.current = false;
             isStreamingRef.current = true;
             setIsStreamStarting(false);
@@ -4964,6 +5039,8 @@ function PodcastStudioApp() {
             setIsStreamStarting(false);
             setIsStreaming(false);
             if (!isRecordingRef.current) { await stopBroadcastEngine(); stopProgramFlow(); }
+            // D-ui: userMessage del payload (kind 'url') manda sobre el
+            // texto genérico y sobre el «Server error» crudo del destino.
             const friendlyStreamError = res.userMessage || (Array.isArray(res.failures) ? res.failures.map(f => f?.userMessage).find(Boolean) : null);
             showToast(friendlyStreamError || ('No se pudo conectar con el servidor de transmisión.\n' + (res.error || 'Verifica que la transmisión esté activa en la plataforma y revisa la clave y la URL.')), 'error', 7000);
           }
@@ -4982,8 +5059,15 @@ function PodcastStudioApp() {
         setShowStreamModal(false);
       }
     } else {
+      // HITO 3: si la transmisión en curso es del motor nativo, la
+      // detiene el motor (y la grabación combinada se gobierna ahí).
+      if (nativeFlagsRef.current.forStream) {
+        await detenerTransmisionNativa();
+        return;
+      }
       isStreamingRef.current = false;
       if (window.api) {
+        await stopNativeEngineBroadcast();
         await window.api.stopStreaming();
       }
       setIsStreaming(false);
@@ -6235,8 +6319,11 @@ function PodcastStudioApp() {
         })}
         {/* PGM real: canvas maestro encima cuando ya presentó fotogramas;
             si no, quedan visibles los VideoTile directos de arriba.
-            v3.4.8: El monitor se monta SIEMPRE para que la pantalla Master nunca se desconecte. */}
-        <MasterProgramMonitor />
+            v3.3.0 D1/D3: en modo motor el canvas no compone (dieta), así
+            que el monitor de canvas no se monta: el programa se ve en
+            los VideoTile directos y en la ventana nativa de vista
+            previa. */}
+        {!enModoMotor && <MasterProgramMonitor />}
       </div>
     );
   };
@@ -6857,7 +6944,24 @@ function PodcastStudioApp() {
                   }}
                   title={dualMonitorMode ? `Seleccionar CAM ${camId} en PREVIEW (PVW) · Clic en CUT para conmutar a PROGRAM` : `Seleccionar CAM ${camId} como Cámara Master`}
                 >
-                   {camStream ? (
+                   {nativeReleasedTiles[camId - 1] ? (
+                     /* v3.4.1: cámara liberada al motor nativo — solo
+                        el rótulo «En el motor nativo» sobre el fondo
+                        mientras la sesión siga activa. Sin foto fija
+                        (la liberación sin foto de la v3.4.0 se
+                        conserva: nada de drawImage/toDataURL) y sin
+                        monitor: el monitor vivo de la v3.4.0 se retiró
+                        porque sus ramas JPEG acoplaron un camino de
+                        fallo a la sesión (la transmisión murió con
+                        error de flujo -5 en mfvideosrc0) y su imagen
+                        sobre el recuadro PGM tapaba el canvas máster
+                        donde se dibujan los cintillos. */
+                     <div className="relative w-full h-full">
+                       <div className="absolute inset-x-0 bottom-7 flex justify-center pointer-events-none">
+                         <span className="px-2 py-0.5 rounded bg-cyan-950/85 border border-cyan-500/50 text-cyan-200 text-[9px] font-black tracking-wider uppercase">En el motor nativo</span>
+                       </div>
+                     </div>
+                   ) : camStream ? (
                      /* v3.3.3 (defecto B): presentación sin deformar — una
                         fuente REMOTA se muestra con objectFit 'contain'
                         (fotograma completo: el recorte 'cover' con el

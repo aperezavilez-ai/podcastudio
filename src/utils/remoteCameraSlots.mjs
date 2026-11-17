@@ -53,7 +53,18 @@ export function fuentesDeOcupacion(slot, {
 } = {}) {
   const fuentes = [];
   if (streams[slot]) fuentes.push('stream');
-  if (cameraMeta[slot]?.deviceId || cameraMeta[slot]?.url) fuentes.push('meta');
+  // v3.4.5: la meta de la PROPIA cámara que pide la ranura
+  // (requestingDeviceId) no cuenta como ocupación: es su reserva, no
+  // una ocupante ajena. Sin esta exención, la cámara que volvía del
+  // motor nativo se bloqueaba a sí misma — la liberación conserva su
+  // meta (carga el emparejamiento de micrófono) y el juez la reubicaba
+  // a la primera ranura libre (la Steren de CAM 1 volvía en CAM 2 en
+  // cada ciclo, juicio en vivo de la v3.4.4). La meta de cualquier
+  // OTRO dispositivo sigue marcando ocupación igual que siempre.
+  const metaDeLaRanura = cameraMeta[slot];
+  const esSuPropiaMeta = Boolean(requestingDeviceId) && Boolean(metaDeLaRanura?.deviceId)
+    && metaDeLaRanura.deviceId === requestingDeviceId;
+  if ((metaDeLaRanura?.deviceId || metaDeLaRanura?.url) && !esSuPropiaMeta) fuentes.push('meta');
   if (liberadasAlMotor[slot]) fuentes.push('liberada-al-motor');
   if (assignedSlots[slot] && assignedSlots[slot] !== requestingDeviceId) fuentes.push('reserva');
   if (slot === 0 && localStreamActive) fuentes.push('local');
@@ -270,9 +281,14 @@ export function elegirRanuraReadquisicion({
   assignedSlots = {},
   liberadasAlMotor = {},
   localStreamActive = false,
+  requestingDeviceId,
 } = {}) {
   const limit = Math.min(MAX_REMOTE_CAMERA_SLOTS, Math.max(0, Number(slotsCount) || 0));
-  const isOccupied = crearPredicadoOcupacion({ streams, cameraMeta, assignedSlots, liberadasAlMotor, localStreamActive });
+  // v3.4.5: el llamador pasa el deviceId de la cámara que vuelve; su
+  // propia meta residual en la ranura original no la bloquea (ver
+  // fuentesDeOcupacion). Las demás fuentes (stream vivo, reserva de
+  // otra, préstamo de otra) la siguen bloqueando igual.
+  const isOccupied = crearPredicadoOcupacion({ streams, cameraMeta, assignedSlots, liberadasAlMotor, localStreamActive, requestingDeviceId });
   const orig = Number(ranuraOriginal);
   if (Number.isInteger(orig) && orig >= 0 && orig < limit && !isOccupied(orig)) {
     return { slot: orig, reubicada: false };

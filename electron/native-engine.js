@@ -243,7 +243,6 @@ function parseDeviceMonitorOutput(texto, opciones) {
 function normalizarNombreCamara(nombre) {
   return String(nombre || '')
     .replace(/\(\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\s*\)/g, ' ')
-    .replace(/vid_[0-9a-fA-F]{4}&pid_[0-9a-fA-F]{4}/gi, ' ')
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
@@ -253,11 +252,7 @@ function nombresCamaraCoinciden(pedido, enumerado) {
   const a = normalizarNombreCamara(pedido);
   const b = normalizarNombreCamara(enumerado);
   if (!a || !b) return false;
-  if (a === b || a.includes(b) || b.includes(a)) return true;
-  const stopWords = new Set(['camara', 'cámara', 'camera', 'webcam', 'video', 'device', 'usb', 'hd', 'fhd', '1080p', '720p', 'source', 'que', 'no', 'de', 'la', 'el']);
-  const tokensA = a.split(/[\s_-]+/).filter(w => w.length >= 2 && !stopWords.has(w));
-  const tokensB = b.split(/[\s_-]+/).filter(w => w.length >= 2 && !stopWords.has(w));
-  return tokensA.some(t => tokensB.includes(t));
+  return a === b || a.includes(b) || b.includes(a);
 }
 
 // Elección de cámara (determinista):
@@ -312,12 +307,7 @@ function chooseCapsForDevice(dispositivo) {
   const caps = Array.isArray(dispositivo) ? dispositivo : (dispositivo && dispositivo.caps);
   if (!Array.isArray(caps) || caps.length === 0) return null;
   const crudos = caps.filter((c) => c && typeof c.raw === 'string' && c.raw.startsWith('video/x-raw'));
-  if (crudos.length === 0) {
-    if (caps.length > 0 && caps[0].width && caps[0].height) {
-      return { format: 'NV12', width: caps[0].width, height: caps[0].height, framerate: caps[0].framerate || 30, raw: `video/x-raw,format=NV12,width=${caps[0].width},height=${caps[0].height},framerate=${caps[0].framerate || 30}/1` };
-    }
-    return { format: 'NV12', width: 1920, height: 1080, framerate: 30, raw: 'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' };
-  }
+  if (crudos.length === 0) return null;
   const AREA_4K = 3840 * 2160;
   const rangoFormato = (f) => (f === 'NV12' ? 0 : f === 'YUY2' ? 1 : 2);
   const porMayorArea = (a, b) => {
@@ -802,9 +792,6 @@ function createNativeEngine(deps) {
   // sondea el tramo cada 600 ms: sin esta bandera el registro se
   // inundaría con la misma declaración).
   let noOpTextoEnSesionDeclarado = false;
-  let cachedVideoDevices = null;
-  let cachedAudioDevices = null;
-  let cacheTimestamp = 0;
 
   function emitir() {
     try { onState({ ...state, logTail: [...state.logTail] }); } catch (e) {}
@@ -845,7 +832,6 @@ function createNativeEngine(deps) {
       const temporizador = setTimeout(() => {
         if (cerrado) return;
         cerrado = true;
-        matarProceso(proc);
         try { proc.kill('SIGKILL'); } catch (e) {}
         resolve({ code: -1, stdout, stderr, error: `Tiempo agotado (${timeoutMs} ms).` });
       }, timeoutMs);
@@ -1153,12 +1139,12 @@ function createNativeEngine(deps) {
     }
     const r = await ejecutar(ffmpegPath, ['-hide_banner', '-i', file], 30000);
     const info = parseFfmpegInfo(r.stderr || '');
-    const valid = bytes > 0 && ((info.durationSec != null && info.durationSec > 0) || bytes > 102400) && (info.hayVideo || bytes > 102400);
+    const valid = bytes > 0 && info.durationSec != null && info.durationSec > 0 && info.hayVideo;
     return {
       valid,
-      durationSec: info.durationSec != null ? info.durationSec : 1,
-      width: info.width || 1920,
-      height: info.height || 1080,
+      durationSec: info.durationSec,
+      width: info.width,
+      height: info.height,
       bytes,
       path: file,
       ...(valid ? {} : { error: 'La sonda no confirmó duración y pista de vídeo válidas.' }),
@@ -1267,23 +1253,13 @@ function createNativeEngine(deps) {
     fijar({ gstInstalled: true });
     log(`Herramientas GStreamer: ${tools.launch}`);
 
-    // 2) Enumeración de cámaras (tiempo límite 30 s o caché).
-    let dispositivos = [];
-    if (cachedVideoDevices && (Date.now() - cacheTimestamp < 300000)) {
-      dispositivos = cachedVideoDevices;
-    } else {
-      const rMon = await ejecutar(tools.monitor, ['Video/Source'], 30000);
-      dispositivos = parseDeviceMonitorOutput(rMon.stdout || '');
-      if (dispositivos.length > 0) {
-        cachedVideoDevices = dispositivos;
-        cacheTimestamp = Date.now();
-      } else if (cachedVideoDevices) {
-        dispositivos = cachedVideoDevices;
-      } else if (rMon.error && !rMon.stdout) {
-        fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${rMon.error}` });
-        return { success: false, error: `gst-device-monitor-1.0 falló: ${rMon.error}` };
-      }
+    // 2) Enumeración de cámaras (tiempo límite 15 s).
+    const rMon = await ejecutar(tools.monitor, ['Video/Source'], 15000);
+    if (rMon.error && !rMon.stdout) {
+      fijar({ phase: 'error', lastError: `gst-device-monitor-1.0 falló: ${rMon.error}` });
+      return { success: false, error: `gst-device-monitor-1.0 falló: ${rMon.error}` };
     }
+    const dispositivos = parseDeviceMonitorOutput(rMon.stdout || '');
     if (dispositivos.length === 0) {
       fijar({ phase: 'error', lastError: 'gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.' });
       log('gst-device-monitor-1.0 no encontró ninguna cámara Video/Source.');
@@ -1296,12 +1272,14 @@ function createNativeEngine(deps) {
     // índice MF ni ruta NO resuelve (abriría la cámara equivocada por
     // el índice 0 por defecto): vale más omitirla y declararlo.
     const resolverPorNombre = (nombre) => {
+      // v3.3.1 (defecto 3): el emparejamiento usa la normalización
+      // (sin sufijo VID:PID, sin distinguir mayúsculas/espacios); si
+      // varias entradas emparejan, manda la de Media Foundation y la
+      // ambigüedad queda declarada en el registro.
       const coincidencias = dispositivos.filter((dd) => dd.name && nombresCamaraCoinciden(nombre, dd.name));
       if (coincidencias.length === 0) return null;
       const elegida = coincidencias.find((dd) => dd.class === 'Source/Video' && Number.isInteger(dd.deviceIndex) && dd.deviceIndex >= 0)
         || coincidencias.find((dd) => dd.devicePath)
-        || coincidencias.find((dd) => Number.isInteger(dd.deviceIndex) && dd.deviceIndex >= 0)
-        || coincidencias[0]
         || null;
       if (elegida && coincidencias.length > 1) {
         log(`«${nombre}» emparejó ${coincidencias.length} entradas de la enumeración: se elige «${elegida.name}» (${elegida.class === 'Source/Video' ? 'Media Foundation' : elegida.class || 'sin clase'}) (ambigüedad declarada).`);
@@ -1318,6 +1296,11 @@ function createNativeEngine(deps) {
       const nombrePrograma = sourcesPedidas[indiceProgramaPedido];
       device = resolverPorNombre(nombrePrograma);
       if (!device) {
+        // v3.3.1 (defecto 4): la de PROGRAMA sin resolver NO es un
+        // «error» de una sesión que arrancó: la sesión NO arranca, no
+        // se sustituye otra cámara y la fase vuelve a «apagado» con el
+        // motivo en programUnavailable para que la app lo declare en
+        // la banda ANTES de cualquier tubería.
         fijar({ phase: 'apagado', programUnavailable: nombrePrograma, lastError: null });
         log(`La cámara de programa «${nombrePrograma}» no está disponible para el motor (no emparejó con la enumeración de Media Foundation tras la normalización): la sesión NO arranca y no se sustituye otra cámara (declarado).`);
         return { success: false, code: 'PROGRAMA_NO_DISPONIBLE', error: `La cámara de programa «${nombrePrograma}» no está disponible para el motor nativo.` };
@@ -1327,6 +1310,12 @@ function createNativeEngine(deps) {
     } else {
       device = chooseDevice(dispositivos, cameraName);
       if (cameraName && device && !nombresCamaraCoinciden(cameraName, device.name)) {
+        // v3.3.1 (defecto 4): con un nombre EXPLÍCITO (la cámara de
+        // programa que manda la app) ya NO se sustituye la primera
+        // enumerada: si la pedida no empareja tras la normalización,
+        // la sesión no arranca, la fase vuelve a «apagado» y el motivo
+        // queda en programUnavailable. Sin nombre pedido manda la
+        // elección por defecto de siempre.
         fijar({ phase: 'apagado', programUnavailable: cameraName, lastError: null });
         log(`La cámara de programa «${cameraName}» no está disponible para el motor (no emparejó con la enumeración de Media Foundation tras la normalización): la sesión NO arranca y no se sustituye otra cámara (declarado).`);
         return { success: false, code: 'PROGRAMA_NO_DISPONIBLE', error: `La cámara de programa «${cameraName}» no está disponible para el motor nativo.` };
@@ -1413,15 +1402,8 @@ function createNativeEngine(deps) {
     let audioDeviceId = null;
     let audioDeviceInfo = { name: null, matched: false };
     if (withAudio) {
-      let dispositivosAudio = [];
-      if (cachedAudioDevices && (Date.now() - cacheTimestamp < 300000)) {
-        dispositivosAudio = cachedAudioDevices;
-      } else {
-        const rAud = await ejecutar(tools.monitor, ['Audio/Source'], 30000);
-        dispositivosAudio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
-        if (dispositivosAudio.length > 0) cachedAudioDevices = dispositivosAudio;
-        else if (cachedAudioDevices) dispositivosAudio = cachedAudioDevices;
-      }
+      const rAud = await ejecutar(tools.monitor, ['Audio/Source'], 15000);
+      const dispositivosAudio = rAud && rAud.stdout ? parseDeviceMonitorOutput(rAud.stdout, { audio: true }) : [];
       const eleccionAudio = chooseAudioDevice(dispositivosAudio, device.name);
       if (eleccionAudio.matched && eleccionAudio.device) {
         const idDisp = eleccionAudio.device.deviceId || eleccionAudio.device.devicePath || null;

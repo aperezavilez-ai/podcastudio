@@ -37,6 +37,10 @@ export default function BroadcastTeleprompter({
   const [eyelineMarker, setEyelineMarker] = useState(true)
   const [editMode, setEditMode] = useState(false)
   const [copiedLan, setCopiedLan] = useState(false)
+  // v3.4.5 (H4): el error de lectura de un .docx se anuncia en un aviso
+  // NO bloqueante dentro del propio panel; hasta la v3.4.4 era el
+  // último alert() vivo de src/ y congelaba la ventana en plena sesión.
+  const [fileError, setFileError] = useState('')
   const [positionPreset, setPositionPreset] = useState('top-center') // 'top-center' | 'fullscreen' | 'compact'
 
   const scrollContainerRef = useRef(null)
@@ -137,7 +141,8 @@ export default function BroadcastTeleprompter({
             setEditMode(false)
           }
         } catch (err) {
-          alert('Error leyendo archivo Word: ' + err.message)
+          setFileError('Error leyendo archivo Word: ' + err.message)
+          setTimeout(() => setFileError(''), 7000)
         }
       }
       reader.readAsArrayBuffer(file)
@@ -472,6 +477,25 @@ export default function BroadcastTeleprompter({
           <span>{copiedLan ? 'Enlace Copiado' : 'Link iPad / Tablet'}</span>
         </button>
       </div>
+
+      {/* v3.4.5 (H4): aviso no bloqueante de error de archivo */}
+      {fileError && (
+        <div
+          role="alert"
+          style={{
+            background: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid rgba(239, 68, 68, 0.45)',
+            color: '#fca5a5',
+            borderRadius: 6,
+            padding: '4px 10px',
+            fontSize: 11,
+            fontWeight: 700,
+            margin: '6px 10px 0'
+          }}
+        >
+          {fileError}
+        </div>
+      )}
 
       {/* Guía Visual de Mirada a la Lente (Eyeline Marker) */}
       {eyelineMarker && !editMode && (
