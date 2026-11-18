@@ -1318,7 +1318,7 @@ function PodcastStudioApp() {
   // ISO manda la cadena heredada). Gobierna la dieta de la ventana (D1),
   // y el monitor de programa. (La banda D3 bajo el programa se eliminó
   // en la v3.3.2 por orden de Luis: el recuadro máster queda limpio.)
-  const enModoMotor = nativeGstAvailable && !isoRecordingEnabled;
+  const enModoMotor = isNativeEngineEnabled() && nativeGstAvailable && !isoRecordingEnabled;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -4545,13 +4545,7 @@ function PodcastStudioApp() {
 
   const decideProgramFlowMode = async () => {
     if (!window.api) return 'web';
-    if (programFlowRef.current.mode) return programFlowRef.current.mode;
-    try {
-      const support = await probeProgramEncoderSupport(programProfileId);
-      return support.supported ? 'webcodecs' : 'webm';
-    } catch {
-      return 'webm';
-    }
+    return 'webm';
   };
 
   // v3.0.1: el modo EFECTIVO del flujo (tras el posible volteo a WebM)
@@ -4677,16 +4671,12 @@ function PodcastStudioApp() {
     if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
-    // v2.0.0: con Electron la grabación ya NO recibe chunks por aquí: es
-    // un consumidor del núcleo en el proceso principal. Solo el modo web
-    // (sin Electron) sigue acumulando el WebM en memoria para descargar,
-    // y su pausa descarta fragmentos (semántica histórica del respaldo).
-    if (isRecordingRef.current && !window.api) {
+    // Acumular fragmentos en memoria para la previsualización inmediata en el modal y respaldo
+    if (isRecordingRef.current) {
       if (!isRecordingPausedRef.current) {
         recordingChunksRef.current.push(buffer);
         recordingChunkCountRef.current += 1;
       }
-      return;
     }
   };
 

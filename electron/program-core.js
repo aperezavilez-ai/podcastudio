@@ -1245,7 +1245,9 @@ function createProgramCore(deps) {
       webmHeaderBuffer = Buffer.from(buf);
     }
     if (mode === 'webcodecs') {
-      return;
+      log('Núcleo v2: cambio de modo webcodecs → webm; el grafo se reinicia.');
+      stopEncoder();
+      mode = 'webm';
     }
     if (!mode) {
       if (!isEbml && !webmHeaderBuffer) return;
