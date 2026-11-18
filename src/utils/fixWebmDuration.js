@@ -230,6 +230,51 @@ class WebmFile extends WebmContainer {
  * @param {number} durationMs - Duración total en milisegundos
  * @returns {Promise<Blob>} Blob reparado con duración seekable
  */
+/**
+ * v3.4.10 — Mide la duración REAL del medio de un blob de vídeo, en
+ * segundos (o null si no se pudo). Los WebM de MediaRecorder no
+ * traen duración: un <video> la reporta como Infinity hasta que se
+ * busca más allá del final; al pedir un tiempo imposible, el
+ * navegador revela la duración verdadera en «durationchange». Las
+ * descargas web estampaban la duración DECLARADA por el temporizador
+ * de la interfaz, no la medida — y el «Master» ni siquiera eso. La
+ * duración que se estampa y se anuncia ahora es la MEDIDA, con la
+ * declarada solo como respaldo cuando medir falla.
+ */
+export function medirDuracionBlob(blob, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    if (!blob || typeof URL === 'undefined' || typeof document === 'undefined') { resolve(null); return; }
+    let url = null;
+    let video = null;
+    let listo = false;
+    let temporizador = null;
+    const terminar = (valor) => {
+      if (listo) return;
+      listo = true;
+      if (temporizador) clearTimeout(temporizador);
+      try { if (video) { video.removeAttribute('src'); if (video.load) video.load(); } } catch (e) {}
+      try { if (url) URL.revokeObjectURL(url); } catch (e) {}
+      resolve(valor);
+    };
+    try {
+      url = URL.createObjectURL(blob);
+      video = document.createElement('video');
+      video.muted = true;
+      video.preload = 'metadata';
+      temporizador = setTimeout(() => terminar(null), timeoutMs);
+      video.addEventListener('durationchange', () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) terminar(video.duration);
+      });
+      video.addEventListener('loadedmetadata', () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) { terminar(video.duration); return; }
+        try { video.currentTime = Number.MAX_SAFE_INTEGER; } catch (e) {}
+      });
+      video.addEventListener('error', () => terminar(null));
+      video.src = url;
+    } catch (e) { terminar(null); }
+  });
+}
+
 export async function fixWebmDuration(blob, durationMs) {
   if (!blob || !(blob instanceof Blob) || !durationMs || durationMs <= 0) {
     return blob

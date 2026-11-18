@@ -32,6 +32,8 @@ const {
   parseDeviceMonitorOutput,
   chooseDevice,
   chooseCapsForDevice,
+  parseSignalStats,
+  esFotogramaUniforme,
 } = require('../electron/native-engine.js');
 
 let ffmpegPath = null;
@@ -128,7 +130,7 @@ async function sesionDePrueba(nombre, faseEsperada, exigeValidacion, outDir) {
     if (v?.valid === true) {
       const sv = fin?.streamValidation;
       const detalleStream = sv ? ` Stream local: ${sv.valid ? 'VÁLIDO' : 'NO válido'} (${sv.bytes} bytes).` : '';
-      registrar(nombre, true, `fase «${faseEsperada}» sostenida 6 s y máster VÁLIDO (${v.durationSec} s, ${v.width}x${v.height}, ${v.bytes} bytes).${detalleStream}`);
+      registrar(nombre, true, `fase «${faseEsperada}» sostenida 6 s y máster VÁLIDO (${v.durationSec} s, ${v.width}x${v.height}, ${v.bytes} bytes${v.imagenReal === true ? ', imagen real verificada' : ''}).${detalleStream}`);
     } else {
       registrar(nombre, false, `tras la parada el máster NO superó la validación (error: ${fin?.lastError || v?.error || '—'}).`);
     }
@@ -295,8 +297,29 @@ async function main() {
               if (bytes.length > 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) validos++;
             } catch (e) {}
           }
-          if (validos >= 2) {
-            registrar('monitor', true, `onFrame se disparó ${fotogramas.length} veces y ${validos} fotogramas son JPEG válidos (cabecera FF D8) en una grabación de 6 s con monitorFrames: el monitor máster recibe la señal del motor.`);
+          // v3.4.10 — CONTENIDO del fotograma: un JPEG puede ser
+          // válido y ser un color SÓLIDO (la sesión verde del
+          // 2026-11-17 pasó la compuerta de cabeceras FF D8). Se
+          // analiza el último fotograma con signalstats y se exige
+          // imagen real; sólido o no comprobado = NO PASA.
+          let contenidoOk = false;
+          let contenidoDetalle = 'sin fotograma analizable';
+          const ultimoFrame = [...fotogramas].reverse().find((f) => typeof f === 'string' && f.startsWith('data:image/jpeg;base64,'));
+          if (ultimoFrame && ffmpegPath) {
+            try {
+              const framePath = path.join(outDirMonitor, 'frame-contenido.jpg');
+              fs.writeFileSync(framePath, Buffer.from(ultimoFrame.slice('data:image/jpeg;base64,'.length), 'base64'));
+              const rs = await ejecutar(ffmpegPath, ['-hide_banner', '-i', framePath, '-vf', 'signalstats,metadata=mode=print', '-f', 'null', '-'], 30000);
+              const uniforme = esFotogramaUniforme(parseSignalStats(rs.stderr || ''));
+              if (uniforme === false) { contenidoOk = true; contenidoDetalle = 'el fotograma muestreado trae imagen real (rangos de luma y croma amplios)'; }
+              else if (uniforme === true) { contenidoDetalle = 'el fotograma muestreado es un COLOR SÓLIDO (sin imagen real): el monitor mostraría un color, no la cámara'; }
+              else { contenidoDetalle = 'signalstats no devolvió medición (contenido no comprobado)'; }
+            } catch (e) { contenidoDetalle = `no se pudo analizar el fotograma (${e.message})`; }
+          }
+          if (validos >= 2 && contenidoOk) {
+            registrar('monitor', true, `onFrame se disparó ${fotogramas.length} veces, ${validos} fotogramas son JPEG válidos y ${contenidoDetalle}: el monitor máster recibe la señal del motor CON imagen real.`);
+          } else if (validos >= 2) {
+            registrar('monitor', false, `llegaron ${validos} fotogramas JPEG válidos pero el contenido NO es imagen real: ${contenidoDetalle}.`);
           } else {
             registrar('monitor', false, `se exigían ≥2 fotogramas JPEG válidos vía onFrame y llegaron ${fotogramas.length} aviso(s), ${validos} JPEG válido(s): el monitor máster quedaría en SIN SEÑAL.`);
           }

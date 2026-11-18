@@ -624,18 +624,40 @@ function buildPipelineArgs(opts) {
   }
 
   // v3.4.8 — RAMA DE MONITOR (opt-in: opts.monitorFrames + monitorDir).
-  // Una pierna más del tee de PROGRAMA: baja la señal a ~6 fps, la
-  // saca de la memoria D3D11 (d3d11download tras bajar el ritmo), la
-  // escala a 640 px y la vuelca como JPEG numerados en el directorio
-  // temporal de la sesión (multifilesink, máx. 3 archivos rotando).
-  // El anfitrión bombea el fotograma más nuevo a la ventana: el
-  // monitor máster enseña por fin la señal DEL MOTOR durante la
-  // sesión (hasta la v3.4.7 quedaba en SIN SEÑAL y se grababa a
-  // ciegas). Sin el opt-in no se emite NINGÚN token: la tubería queda
-  // byte-idéntica a la histórica.
+  // Una pierna más del tee de PROGRAMA: saca la señal de la memoria
+  // D3D11, la convierte y la vuelca como JPEG numerados en el
+  // directorio temporal de la sesión (multifilesink, máx. 3 archivos
+  // rotando). El anfitrión bombea el fotograma más nuevo a la ventana
+  // a su propio ritmo: el monitor máster enseña por fin la señal DEL
+  // MOTOR durante la sesión (hasta la v3.4.7 quedaba en SIN SEÑAL y
+  // se grababa a ciegas). Sin el opt-in no se emite NINGÚN token: la
+  // tubería queda byte-idéntica a la histórica.
   if (o.monitorFrames && o.monitorDir) {
     const monitorLoc = `${String(o.monitorDir).replace(/\\/g, '/')}/frame-%05d.jpg`;
-    tokens.push('tprog.', '!', 'queue', 'max-size-buffers=2', 'leaky=downstream', '!', 'videorate', '!', 'video/x-raw,framerate=6/1', '!', 'd3d11download', '!', 'videoconvert', '!', 'videoscale', '!', 'video/x-raw,width=640', '!', 'jpegenc', 'quality=65', '!', 'multifilesink', `location=${monitorLoc}`, 'max-files=3', 'post-messages=false');
+    // v3.4.10 — EL VERDE DEL MONITOR (juicio v3.4.9, 2026-11-17) Y LA
+    // LECCIÓN DE LA NEGOCIACIÓN (sondas en la máquina de Luis,
+    // 2026-11-18, gst-launch -v y sondas A/B con la tubería COMPLETA):
+    // el máster salía con la imagen real y el monitor enseñaba un
+    // VERDE SÓLIDO. La causa vive en la NEGOCIACIÓN COMPARTIDA: esta
+    // pierna cuelga del mismo tee que alimenta al codificador, y lo
+    // que su primer elemento imponga se filtra hacia atrás y disputa
+    // la fijación de la salida del compositor. Medido: con filtros de
+    // caps fijos (framerate=6/1, width=640 — la pierna v3.4.8) la
+    // salida del compositor se torció a 640x1080@6/1 BGRA (de ahí el
+    // fotograma «640x1080» del 2026-11-17 y los fotogramas verdes);
+    // con d3d11convert PRIMERO (intento v3.4.10) la fuente murió por
+    // not-negotiated a los 0,7 s en la tubería completa (sonda A:
+    // a-master.mp4 = 0 bytes). La forma que fluye, probada en la
+    // misma sonda B con la tubería entera: DESCARGA PRIMERO
+    // (d3d11download acepta todo el rango D3D11 y no impone nada; el
+    // compositor queda anclado por el codificador, como en toda
+    // sesión sana), conversión ya en memoria de sistema y NI UN
+    // filtro fijo: b-master.mp4 = 222 MB y fotogramas JPEG de
+    // ~206 KB rotando. El ritmo de despliegue lo pone el bombeo del
+    // anfitrión, no la tubería. La compuerta que lo prueba es el
+    // humo: su chequeo de monitor exige IMAGEN REAL (signalstats),
+    // no solo cabeceras.
+    tokens.push('tprog.', '!', 'queue', 'max-size-buffers=2', 'leaky=downstream', '!', 'd3d11download', '!', 'videoconvert', '!', 'jpegenc', 'quality=65', '!', 'multifilesink', `location=${monitorLoc}`, 'max-files=3', 'post-messages=false');
   }
 
   if (session === 'record') {
@@ -700,6 +722,40 @@ function parseFfmpegInfo(texto) {
   if (mStream) { hayVideo = true; width = Number(mStream[1]); height = Number(mStream[2]); }
   else if (/Stream[^\n]*Video:/.test(t)) hayVideo = true;
   return { durationSec, width, height, hayVideo };
+}
+
+// ----------------------------------------------------------------------------
+// v3.4.10 — CONTENIDO DE LA IMAGEN. Todas las compuertas históricas
+// validaban bytes, duración y cabeceras: un fotograma de color SÓLIDO
+// (la sesión «verde» del 2026-11-17: fotogramas en cero que el
+// conversor pinta de verde) las pasaba todas. La señal de contenido es
+// signalstats de ffmpeg sobre UN fotograma: en una imagen real los
+// rangos de luma y croma son amplios; en un color sólido son ~0 en los
+// tres canales a la vez (el ruido de sensor de una escena real, aun
+// oscura o contra una pared, los mantiene muy por encima de 2).
+// parseSignalStats(texto): último juego completo YMIN/YMAX/UMIN/UMAX/
+// VMIN/VMAX de la salida de «signalstats,metadata=mode=print», o null
+// si la medición no está. esFotogramaUniforme(stats): true = color
+// sólido; false = hay imagen; null = no se pudo comprobar.
+// ----------------------------------------------------------------------------
+function parseSignalStats(texto) {
+  const t = String(texto || '');
+  const stats = {};
+  for (const clave of ['YMIN', 'YMAX', 'UMIN', 'UMAX', 'VMIN', 'VMAX']) {
+    const re = new RegExp(`signalstats\\.${clave}=(\\d+)`, 'g');
+    let m = null; let ultimo = null;
+    while ((m = re.exec(t)) !== null) ultimo = Number(m[1]);
+    if (ultimo == null) return null;
+    stats[clave] = ultimo;
+  }
+  return stats;
+}
+
+function esFotogramaUniforme(stats) {
+  if (!stats) return null;
+  return Math.abs(stats.YMAX - stats.YMIN) <= 2
+    && Math.abs(stats.UMAX - stats.UMIN) <= 2
+    && Math.abs(stats.VMAX - stats.VMIN) <= 2;
 }
 
 function sleepMs(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -1153,6 +1209,13 @@ function createNativeEngine(deps) {
         let datos = null;
         try { datos = fs.readFileSync(path.join(monitorDirVivo, elegido.nombre)); } catch (e) { return; }
         if (!datos || datos.length === 0) return;
+        // v3.4.10: solo se entregan JPEG COMPLETOS (marca de fin de
+        // imagen FF D9): leer el archivo a mitad de la escritura del
+        // multifilesink entregaba fotogramas truncados que el
+        // monitor pintaba a medias o rechazaba en silencio. Si está
+        // incompleto no se marca la clave: el siguiente pulso lo
+        // reintenta ya cerrado.
+        if (datos.length < 2 || datos[datos.length - 2] !== 0xFF || datos[datos.length - 1] !== 0xD9) return;
         ultimoFotogramaClave = clave;
         try { onFrame(`data:image/jpeg;base64,${datos.toString('base64')}`); } catch (e) {}
       } catch (e) {}
@@ -1364,6 +1427,41 @@ function createNativeEngine(deps) {
     const r = await ejecutar(ffmpegPath, ['-hide_banner', '-i', file], 30000);
     const info = parseFfmpegInfo(r.stderr || '');
     const valid = bytes > 0 && info.durationSec != null && info.durationSec > 0 && info.hayVideo;
+    // v3.4.10 — COMPROBACIÓN DE CONTENIDO: un máster «válido» por
+    // sonda puede ser un color sólido (la sesión verde del
+    // 2026-11-17: fotogramas en cero con duración y pista sanas). Se
+    // extrae UN fotograma y se mide su uniformidad con signalstats:
+    // si es sólido, la validación CAE con la causa declarada. Si el
+    // fotograma no se puede extraer o medir, imagenReal queda null
+    // (no comprobado, declarado en el registro) y manda la sonda.
+    let imagenReal = null;
+    if (valid && ffmpegPath) {
+      const tmpFrame = `${file}.frame.jpg`;
+      try {
+        const tFrame = info.durationSec && info.durationSec > 2 ? Math.min(2, info.durationSec / 2) : 0.5;
+        await ejecutar(ffmpegPath, ['-hide_banner', '-ss', String(tFrame), '-i', file, '-frames:v', '1', '-y', tmpFrame], 30000);
+        if (fs.existsSync(tmpFrame) && fs.statSync(tmpFrame).size > 0) {
+          const rs = await ejecutar(ffmpegPath, ['-hide_banner', '-i', tmpFrame, '-vf', 'signalstats,metadata=mode=print', '-f', 'null', '-'], 30000);
+          const uniforme = esFotogramaUniforme(parseSignalStats(rs.stderr || ''));
+          if (uniforme === true) imagenReal = false;
+          else if (uniforme === false) imagenReal = true;
+        }
+      } catch (e) {}
+      try { if (fs.existsSync(tmpFrame)) fs.unlinkSync(tmpFrame); } catch (e) {}
+    }
+    if (imagenReal === false) {
+      log(`Validación de contenido: el fotograma muestreado de ${file} es un color sólido (sin imagen real).`);
+      return {
+        valid: false,
+        durationSec: info.durationSec,
+        width: info.width,
+        height: info.height,
+        bytes,
+        path: file,
+        imagenReal,
+        error: 'La imagen es un color sólido: la cámara no entregó imagen real en la sesión.',
+      };
+    }
     return {
       valid,
       durationSec: info.durationSec,
@@ -1371,6 +1469,7 @@ function createNativeEngine(deps) {
       height: info.height,
       bytes,
       path: file,
+      imagenReal,
       ...(valid ? {} : { error: 'La sonda no confirmó duración y pista de vídeo válidas.' }),
     };
   }
@@ -1981,6 +2080,8 @@ module.exports = {
   buildPreviewArgs,
   locateGstTools,
   parseFfmpegInfo,
+  parseSignalStats,
+  esFotogramaUniforme,
   encoderProps,
   bitrateParaCaps,
   chooseEncoder,

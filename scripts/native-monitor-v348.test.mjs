@@ -91,7 +91,12 @@ test('v3.4.8 · tubería SIN monitorFrames: ningún token de monitor (byte-idén
 test('v3.4.8 · tubería CON monitorFrames: la pierna del tee de programa vuelca JPEG a 640 px y ~6 fps', () => {
   const tokens = buildPipelineArgs({ session: 'record', caps: CAPS, encoder: 'nvh264enc', outFile: 'C:\\x\\m.mp4', monitorFrames: true, monitorDir: MONITOR_DIR });
   const texto = tokens.join(' ');
-  assert.ok(texto.includes('tprog. ! queue max-size-buffers=2 leaky=downstream ! videorate ! video/x-raw,framerate=6/1 ! d3d11download ! videoconvert ! videoscale ! video/x-raw,width=640 ! jpegenc quality=65 ! multifilesink'), 'la pierna del monitor debe ser la especificada, colgando de tprog.');
+  // v3.4.10: la pierna cambió DELIBERADAMENTE — la original (bajada
+  // directa del NV12 sin formato fijado) producía fotogramas VERDES
+  // sólidos en el juicio en vivo de la v3.4.9 mientras el máster
+  // grababa la imagen real. La vigente normaliza a BGRA en GPU antes
+  // de bajar y fija I420 a la entrada del jpegenc.
+  assert.ok(texto.includes('tprog. ! queue max-size-buffers=2 leaky=downstream ! d3d11download ! videoconvert ! jpegenc quality=65 ! multifilesink'), 'la pierna del monitor es EXACTAMENTE la probada en la tubería completa (sondas A/B en la máquina de Luis, 2026-11-18): DESCARGA PRIMERO y ni un filtro fijo ni conversor de GPU — la pierna con d3d11convert primero mató la fuente por not-negotiated a los 0,7 s (a-master.mp4 = 0 bytes) porque disputa la fijación de la salida del compositor contra la rama del codificador; la de descarga primero no impone formato alguno, el compositor queda anclado por el codificador y fluyó todo (b-master.mp4 = 222 MB y b-frame-*.jpg de ~206 KB rotando). El límite de fotogramas lo hace el bombeo, no la tubería.');
   assert.ok(tokens.includes('location=C:/Users/apere/AppData/Local/Temp/podcastudio-monitor-123/frame-%05d.jpg'), 'la ruta del multifilesink va con barras normales y patrón frame-%05d.jpg');
   assert.ok(tokens.includes('max-files=3'));
   assert.ok(tokens.includes('post-messages=false'));
@@ -282,10 +287,25 @@ test('v3.4.8 · bombeo real: el fotograma escrito en la carpeta llega por onFram
   const nuevas = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('podcastudio-monitor-') && !antes.has(n));
   assert.equal(nuevas.length, 1, 'la sesión crea UNA carpeta de monitor');
   const dirMonitor = path.join(os.tmpdir(), nuevas[0]);
-  const jpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  // v3.4.10: el fixture ahora es un JPEG COMPLETO (termina en FF D9):
+  // el bombeo exige la marca de fin de imagen para no entregar
+  // fotogramas leídos a mitad de escritura.
+  const jpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0xFF, 0xD9]);
   fs.writeFileSync(path.join(dirMonitor, 'frame-00001.jpg'), jpeg);
   assert.ok(await esperarHasta(() => fotogramas.length >= 1, 4000), 'el bombeo debe entregar el fotograma por onFrame');
   assert.ok(fotogramas[0].startsWith('data:image/jpeg;base64,'), 'el fotograma viaja como data URL JPEG');
   await engine.stop();
   assert.ok(!fs.existsSync(dirMonitor), 'stop() borra la carpeta del monitor');
+});
+
+// v3.4.10: el bombeo solo entrega JPEG completos (FF D9 al final):
+// leer el fotograma a mitad de escritura del multifilesink entregaba
+// imágenes truncadas al monitor.
+test('v3.4.10 · el bombeo del monitor exige el JPEG completo (FF D9)', () => {
+  const src = fs.readFileSync(new URL('../electron/native-engine.js', import.meta.url), 'utf8');
+  const i = src.indexOf('function iniciarBombeoMonitor');
+  assert.ok(i > 0, 'el bombeo existe');
+  const tramo = src.slice(i, i + 2600);
+  assert.ok(/0xFF/.test(tramo) && /0xD9/.test(tramo), 'la comprobación FF D9 está en el bombeo');
+  assert.ok(tramo.indexOf('0xD9') < tramo.indexOf('onFrame('), 'la comprobación va ANTES de entregar el fotograma');
 });

@@ -2343,7 +2343,22 @@ function createMasterMediaRecorder() {
         'video/mp4'
       ];
 
-  let chosenMime = preferredMimes.find((m) => {
+  // v3.4.10 (orden de Luis: corregir TODA la superficie de grabación
+  // y re-blindarla tras su juicio) — EN NAVEGADOR PURO (sin
+  // window.api) el MP4 pasa PRIMERO cuando el navegador lo soporta
+  // de verdad (Safari; Chrome reciente): MediaRecorder entrega un
+  // MP4 real, con duración declarada y reproducible en cualquier
+  // reproductor, en vez del WebM sin duración que en Windows se
+  // cortaba al segundo. En Electron el orden histórico NO se toca:
+  // el núcleo heredado consume fragmentos WebM y su grafo los
+  // espera exactamente así.
+  const esWebPuro = typeof window !== 'undefined' && !window.api;
+  const mimesMp4Primero = hasAudioTrack
+    ? ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4']
+    : ['video/mp4;codecs=avc1', 'video/mp4'];
+  const mimesOrdenados = esWebPuro ? [...mimesMp4Primero, ...preferredMimes] : preferredMimes;
+
+  let chosenMime = mimesOrdenados.find((m) => {
     try { return MediaRecorder.isTypeSupported(m); } catch { return false; }
   }) || '';
 

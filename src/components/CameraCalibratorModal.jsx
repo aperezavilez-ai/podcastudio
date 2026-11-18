@@ -144,12 +144,18 @@ function CalibratorPreview({
       frameId = requestAnimationFrame(render)
     }
     render()
-    return () => { 
-      stopped = true; 
+    return () => {
+      stopped = true;
       cancelAnimationFrame(frameId);
-      if (video) {
-        try { video.pause(); video.srcObject = null; } catch (e) {}
-      }
+      // v3.4.10 — CAUSA DEL PREVIEW NEGRO DEL CALIBRADOR: esta
+      // limpieza PAUSABA y DESADJUNTABA el stream del <video>
+      // compartido, pero el dueño de adjuntarlo es el efecto de
+      // arriba (deps [stream]): al cambiar filterStyle/lutId/
+      // lookPreset (la sincronización al abrir o cambiar de ranura)
+      // esta limpieza corría, el efecto dueño NO se repetía y el
+      // preview quedaba negro para siempre. La limpieza de dibujo
+      // solo detiene su propio bucle: no toca la fuente ni la
+      // reproducción del vídeo, que no son suyas.
     }
   }, [stream, filterStyle, lutId, lookPreset])
 

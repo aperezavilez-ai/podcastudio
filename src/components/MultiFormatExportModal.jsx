@@ -4,7 +4,7 @@ import {
   convertVideoToFormat,
   buildFormatFilename,
 } from '../utils/multiFormatExporter.js'
-import { fixWebmDuration } from '../utils/fixWebmDuration.js'
+import { fixWebmDuration, medirDuracionBlob } from '../utils/fixWebmDuration.js'
 import {
   generateAllSocialThumbnails,
   SOCIAL_THUMBNAIL_PRESETS,
@@ -199,7 +199,12 @@ export default function MultiFormatExportModal({
       if (preset.baseFormat === '16:9' || preset.key === '16:9' || preset.key === '16:9_yt') {
         outputBlob = recording.blob
         if (outputBlob && !outputBlob.type?.includes('mp4')) {
-          const durMs = Math.max(1000, Math.round((recording.duration || 1) * 1000))
+          // v3.4.10: la duración que se estampa es la MEDIDA del
+          // medio, no la declarada por el temporizador de pantalla
+          // (la declarada queda solo como respaldo si medir falla).
+          const medida = await medirDuracionBlob(outputBlob).catch(() => null)
+          const durBase = (medida && medida > 0) ? medida : (recording.duration || 1)
+          const durMs = Math.max(1000, Math.round(durBase * 1000))
           try {
             outputBlob = await fixWebmDuration(outputBlob, durMs)
           } catch {}
@@ -266,7 +271,10 @@ export default function MultiFormatExportModal({
           if (preset.baseFormat === '16:9' || preset.key === '16:9' || preset.key === '16:9_yt') {
             outputBlob = recording.blob
             if (outputBlob && !outputBlob.type?.includes('mp4')) {
-              const durMs = Math.max(1000, Math.round((recording.duration || 1) * 1000))
+              // v3.4.10: duración MEDIDA del medio (ver la otra rama).
+              const medida = await medirDuracionBlob(outputBlob).catch(() => null)
+              const durBase = (medida && medida > 0) ? medida : (recording.duration || 1)
+              const durMs = Math.max(1000, Math.round(durBase * 1000))
               try {
                 outputBlob = await fixWebmDuration(outputBlob, durMs)
               } catch {}
@@ -935,7 +943,7 @@ export default function MultiFormatExportModal({
                 style={{ display: 'flex', alignItems: 'center', gap: 6 }}
               >
                 <FileVideo size={14} />
-                <span>Descargar Master MP4</span>
+                <span>Descargar Master</span>
               </button>
             )}
 

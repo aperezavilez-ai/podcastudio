@@ -24,6 +24,7 @@ import AudioMixerDesk from './components/AudioMixerDesk.jsx';
 import { BROADCAST_LAYOUTS } from './config/cameraSlots.js';
 import { useCameraAudioLevels } from './hooks/useCameraAudioLevels.js';
 import { buildCanvasFilter } from './utils/videoLook.js';
+import { fixWebmDuration, medirDuracionBlob } from './utils/fixWebmDuration.js';
 import { bindVideoKeepAlive, getVideoTrackInfo, getVideoTrackResolution } from './utils/videoStream.js';
 import { CINTILLO_STYLES, getCintilloStyle } from './config/cintilloStyles.js';
 import { CINTILLO_PRESETS, resolveCintilloText, resolveCintilloSubtitle } from './config/cintilloPresets.js';
@@ -427,6 +428,10 @@ function PodcastStudioApp() {
   const [recordedVideoData, setRecordedVideoData] = useState(null);
   const recordingChunksRef = useRef([]);
   const recordingCountdownTimersRef = useRef([]);
+  // v3.4.10: cuenta regresiva de grabación — activa mientras corre el
+  // 3·2·1; cumplida deja pasar UNA vez el arranque real en handleRecord.
+  const cuentaRegresivaActivaRef = useRef(false);
+  const cuentaRegresivaCumplidaRef = useRef(false);
   const recordingStartPendingRef = useRef(false);
   const recordingStopPendingRef = useRef(false);
   const isRecordingPausedRef = useRef(false);
@@ -4664,6 +4669,39 @@ function PodcastStudioApp() {
 
   const handleRecord = async () => {
     if (recordingStopPendingRef.current || isCancelingRecordingRef.current) return;
+    // v3.4.10 — CUENTA REGRESIVA RESTAURADA (orden de Luis, 2026-11-17):
+    // el despliegue sobrevivió (overlay con el número y el estado del
+    // botón «INICIANDO EN n · CLIC PARA CANCELAR»), pero el disparador
+    // se perdió al reconstruir el flujo de grabación y la cuenta dejó
+    // de salir. Al primer clic corre el 3·2·1 y SOLO al llegar a cero
+    // continúa el arranque real (nativo o heredado); un segundo clic
+    // durante la cuenta la cancela, como anuncia el propio botón.
+    if (!isRecordingRef.current) {
+      if (cuentaRegresivaActivaRef.current) {
+        cuentaRegresivaActivaRef.current = false;
+        recordingCountdownTimersRef.current.forEach((t) => clearTimeout(t));
+        recordingCountdownTimersRef.current = [];
+        setCountdown(null);
+        return;
+      }
+      if (!cuentaRegresivaCumplidaRef.current) {
+        cuentaRegresivaActivaRef.current = true;
+        setCountdown(3);
+        recordingCountdownTimersRef.current = [
+          setTimeout(() => setCountdown(2), 1000),
+          setTimeout(() => setCountdown(1), 2000),
+          setTimeout(() => {
+            cuentaRegresivaActivaRef.current = false;
+            recordingCountdownTimersRef.current = [];
+            setCountdown(null);
+            cuentaRegresivaCumplidaRef.current = true;
+            handleRecord();
+          }, 3000),
+        ];
+        return;
+      }
+      cuentaRegresivaCumplidaRef.current = false;
+    }
     if (recordingStartPendingRef.current && !isRecordingRef.current) {
       if (Date.now() - recordingStartPendingTimeRef.current < 4000) {
         return;
@@ -6711,22 +6749,10 @@ function PodcastStudioApp() {
                </button>
              )}
 
-             {/* BOTÓN MARCAR HIGHLIGHT EN VIVO (P3.1) */}
-             {isRecording && (
-               <button
-                 onClick={() => addHighlight('Highlight Manual [Conductor]', 'manual', 30)}
-                 className="flex items-center gap-1.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white px-2.5 py-1.5 rounded font-extrabold text-xs shadow-md shadow-orange-900/40 cursor-pointer border border-amber-400/50 transition-transform active:scale-95"
-                 title="Marcar momento destacado (Atajo: tecla [H] o [M])"
-               >
-                 <Sparkles size={13} className="text-amber-200" />
-                 <span>HIGHLIGHT</span>
-                 {highlightCount > 0 && (
-                   <span className="font-mono bg-black/50 text-amber-300 px-1.5 py-0.2 rounded text-[10px]">
-                     {highlightCount}
-                   </span>
-                 )}
-               </button>
-             )}
+             {/* v3.4.10: el botón HIGHLIGHT se retiró a orden de Luis
+                 (2026-11-17: «ese recuadro quítalo, no me interesa»).
+                 El gestor de marcas queda en el flujo de exportación,
+                 sin botón en la barra superior. */}
 
              {/* INDICADOR EN VIVO / AL AIRE VERDE CON BOTÓN CIRCULAR TITILANDO */}
              {isStreaming && (
@@ -9407,12 +9433,26 @@ function PodcastStudioApp() {
             return;
           }
 
-          // Fallback solo para navegador web puro
+          // Fallback solo para navegador web puro.
+          // v3.4.10 — LA DESCARGA MENTÍA: bajaba el WebM crudo de
+          // MediaRecorder (sin duración en la cabecera: los
+          // reproductores lo daban por ~1 s o ni lo abrían) con el
+          // nombre forzado a «.mp4». Ahora: si no es MP4 de verdad,
+          // se estampa la duración MEDIDA del medio y el archivo se
+          // nombra por su contenedor real (.webm). Si el navegador
+          // grabó MP4 nativo, se entrega tal cual como .mp4.
           if (rec?.blob) {
-            const url = URL.createObjectURL(rec.blob);
+            let blobSalida = rec.blob;
+            const esMp4Real = !!blobSalida.type?.includes('mp4');
+            if (!esMp4Real) {
+              const medida = await medirDuracionBlob(blobSalida).catch(() => null);
+              const durBase = (medida && medida > 0) ? medida : (rec.duration || 1);
+              try { blobSalida = await fixWebmDuration(blobSalida, Math.max(1000, Math.round(durBase * 1000))); } catch {}
+            }
+            const url = URL.createObjectURL(blobSalida);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${rec.name || 'PodcaStudio_Master'}.mp4`;
+            a.download = `${rec.name || 'PodcaStudio_Master'}.${esMp4Real ? 'mp4' : 'webm'}`;
             a.click();
             URL.revokeObjectURL(url);
           }

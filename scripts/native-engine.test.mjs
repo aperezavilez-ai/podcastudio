@@ -49,6 +49,8 @@ const {
   chooseEncoder,
   capsParaStream,
   chooseAudioDevice,
+  parseSignalStats,
+  esFotogramaUniforme,
   ENCODER_LADDER,
   RTMP_PRUEBA_URL,
 } = require('../electron/native-engine.js');
@@ -1967,4 +1969,49 @@ test('v3.3.3 · defecto C: los conflictos REALES siguen rechazados con «Ya hay 
     try { await engine.stop(); } catch (e) {}
     delete process.env.PS_V330_DIR;
   }
+});
+
+// ============================================================================
+// v3.4.10 — CONTENIDO DE LA IMAGEN (signalstats): la sesión «verde»
+// del 2026-11-17 demostró que bytes+duración+cabecera no distinguen
+// una imagen real de un color sólido. parseSignalStats lee el último
+// juego completo de rangos; esFotogramaUniforme decide: rangos ≤2 en
+// luma Y croma = sólido; sin medición = null (no comprobado).
+// ============================================================================
+test('parseSignalStats y esFotogramaUniforme: sólido, imagen real y sin medición', () => {
+  const solido = [
+    'frame:0  pts:0  pts_time:0',
+    '    lavfi.signalstats.YMIN=149',
+    '    lavfi.signalstats.YMAX=149',
+    '    lavfi.signalstats.UMIN=43',
+    '    lavfi.signalstats.UMAX=44',
+    '    lavfi.signalstats.VMIN=21',
+    '    lavfi.signalstats.VMAX=21',
+  ].join('\n');
+  const statsSolido = parseSignalStats(solido);
+  assert.ok(statsSolido, 'el juego completo se parsea');
+  assert.equal(esFotogramaUniforme(statsSolido), true);
+
+  const real = [
+    '    lavfi.signalstats.YMIN=149',
+    '    lavfi.signalstats.YMAX=149',
+    '    lavfi.signalstats.UMIN=43',
+    '    lavfi.signalstats.UMAX=43',
+    '    lavfi.signalstats.VMIN=21',
+    '    lavfi.signalstats.VMAX=21',
+    'frame:1  pts:1024  pts_time:0.04',
+    '    lavfi.signalstats.YMIN=12',
+    '    lavfi.signalstats.YMAX=231',
+    '    lavfi.signalstats.UMIN=88',
+    '    lavfi.signalstats.UMAX=163',
+    '    lavfi.signalstats.VMIN=97',
+    '    lavfi.signalstats.VMAX=190',
+  ].join('\n');
+  const statsReal = parseSignalStats(real);
+  assert.equal(statsReal.YMIN, 12, 'manda el ÚLTIMO juego completo');
+  assert.equal(esFotogramaUniforme(statsReal), false);
+
+  assert.equal(parseSignalStats('salida sin medición alguna'), null);
+  assert.equal(esFotogramaUniforme(null), null);
+  assert.equal(esFotogramaUniforme(undefined), null);
 });
