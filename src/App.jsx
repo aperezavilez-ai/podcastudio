@@ -1253,6 +1253,34 @@ function PodcastStudioApp() {
   }, [sesionNativaViva]);
 
   // ==========================================================================
+  // v3.6.0 — BALDOSAS VIVAS DEL MOTOR (orden de Luis, 2026-11-18: «cada
+  // baldosa debe funcionar con su cámara» — para hacer switcher hay que
+  // VER todas las cámaras durante la sesión). El motor cuelga una pierna
+  // de monitor de CADA fuente y bombea sus fotogramas por
+  // onNativeSourceFrame(indice, url); el índice es el de la composición
+  // de la sesión (0 = programa, 1 = PiP fijada) y el mapa índice→ranura
+  // lo guarda prepararFuentesSesionNativa en nativeSourceSlotsRef. Las
+  // baldosas liberadas pintan su fotograma del motor en vez del fondo
+  // con rótulo. Solo con sesión nativa viva; al terminar se limpia.
+  // ==========================================================================
+  const [nativeSourceFrames, setNativeSourceFrames] = useState({});
+  const nativeSourceSlotsRef = useRef([]);
+  useEffect(() => {
+    if (!sesionNativaViva) { setNativeSourceFrames({}); return undefined; }
+    const bridge = window.electronAPI?.nativeEngine;
+    if (!bridge?.onNativeSourceFrame) return undefined;
+    let off = null;
+    try {
+      off = bridge.onNativeSourceFrame((indice, url) => {
+        if (typeof url === 'string' && url) {
+          setNativeSourceFrames((prev) => (prev[indice] === url ? prev : { ...prev, [indice]: url }));
+        }
+      });
+    } catch (e) {}
+    return () => { try { if (typeof off === 'function') off(); } catch (e) {} setNativeSourceFrames({}); };
+  }, [sesionNativaViva]);
+
+  // ==========================================================================
   // HITO 3 (v3.2.0): los BOTONES REALES (Grabar / Transmitir) gobiernan el
   // motor nativo cuando GStreamer está disponible (gstInstalled llega en
   // el estado del motor; el anfitrión lo resuelve al montar). Si NO está,
@@ -1515,6 +1543,10 @@ function PodcastStudioApp() {
         errorPrograma: `La cámara de programa (CAM ${activeCamRef.current || 1}) no está disponible para el motor nativo: no tiene señal local conectada. La sesión no se inició y no se sustituyó otra cámara.`,
       };
     }
+    // v3.6.0: el mapa índice de fuente → ranura de ESTA composición
+    // (0 = programa; 1 = PiP fijada si entró) para pintar cada
+    // fotograma de fuente en SU baldosa.
+    nativeSourceSlotsRef.current = comp.pip ? [comp.programa.camId, comp.pip.camId] : [comp.programa.camId];
     // v3.4.8: TODAS las sesiones de los botones reales piden el
     // monitor del motor (monitorFrames): el máster enseña la señal
     // del motor durante la sesión en vez de quedar en SIN SEÑAL.
@@ -7123,6 +7155,10 @@ function PodcastStudioApp() {
             const isPvw = pvwCam === camId;
             const camStream = getCamStream(camId);
             const style = getVideoStyle(camId);
+            // v3.6.0: fotograma del motor de ESTA ranura si es una
+            // fuente de la sesión (índice en la composición vigente).
+            const indiceFuenteTile = (nativeSourceSlotsRef.current || []).indexOf(camId);
+            const frameFuenteTile = indiceFuenteTile >= 0 && sesionNativaViva ? (nativeSourceFrames[indiceFuenteTile] || null) : null;
             return (
               <div 
                 key={camId} 
@@ -7146,18 +7182,27 @@ function PodcastStudioApp() {
                   title={dualMonitorMode ? `Seleccionar CAM ${camId} en PREVIEW (PVW) · Clic en CUT para conmutar a PROGRAM` : `Seleccionar CAM ${camId} como Cámara Master`}
                 >
                    {nativeReleasedTiles[camId - 1] ? (
-                     /* v3.4.1: cámara liberada al motor nativo — solo
-                        el rótulo «En el motor nativo» sobre el fondo
+                     /* v3.4.1: cámara liberada al motor nativo — el
+                        rótulo «En el motor nativo» sobre el fondo
                         mientras la sesión siga activa. Sin foto fija
                         (la liberación sin foto de la v3.4.0 se
-                        conserva: nada de drawImage/toDataURL) y sin
-                        monitor: el monitor vivo de la v3.4.0 se retiró
-                        porque sus ramas JPEG acoplaron un camino de
-                        fallo a la sesión (la transmisión murió con
-                        error de flujo -5 en mfvideosrc0) y su imagen
-                        sobre el recuadro PGM tapaba el canvas máster
-                        donde se dibujan los cintillos. */
+                        conserva: nada de drawImage/toDataURL).
+                        v3.6.0: la baldosa vuelve a estar VIVA con la
+                        señal del motor de SU fuente (frameFuenteTile):
+                        el monitor vivo de la v3.4.0 se retiró porque
+                        sus ramas JPEG acoplaron un camino de fallo a
+                        la sesión (la transmisión murió con error de
+                        flujo -5 en mfvideosrc0); las piernas de hoy
+                        son las probadas de la v3.5.0 (descarga
+                        primero, sin filtros, cola con fuga: una
+                        pierna atascada descarta fotogramas, jamás
+                        frena la fuente) y el humo las exige por
+                        fuente con imagen real. Sin fotograma aún, se
+                        conserva el fondo con rótulo de siempre. */
                      <div className="relative w-full h-full">
+                       {frameFuenteTile ? (
+                         <img src={frameFuenteTile} className="absolute inset-0 w-full h-full object-cover" alt={`CAM ${camId} (motor nativo)`} />
+                       ) : null}
                        <div className="absolute inset-x-0 bottom-7 flex justify-center pointer-events-none">
                          <span className="px-2 py-0.5 rounded bg-cyan-950/85 border border-cyan-500/50 text-cyan-200 text-[9px] font-black tracking-wider uppercase">En el motor nativo</span>
                        </div>

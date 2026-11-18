@@ -88,14 +88,13 @@ test('v3.4.8 · tubería SIN monitorFrames: ningún token de monitor (byte-idén
   assert.ok(!sinDir.includes('multifilesink'), 'sin monitorDir no hay rama aunque se pida');
 });
 
-test('v3.4.8 · tubería CON monitorFrames: la pierna del tee de programa vuelca JPEG a 640 px y ~6 fps', () => {
+test('v3.4.8 · tubería CON monitorFrames: la pierna del tee de programa vuelca JPEG (forma probada v3.5.0)', () => {
   const tokens = buildPipelineArgs({ session: 'record', caps: CAPS, encoder: 'nvh264enc', outFile: 'C:\\x\\m.mp4', monitorFrames: true, monitorDir: MONITOR_DIR });
   const texto = tokens.join(' ');
-  // v3.4.10: la pierna cambió DELIBERADAMENTE — la original (bajada
-  // directa del NV12 sin formato fijado) producía fotogramas VERDES
-  // sólidos en el juicio en vivo de la v3.4.9 mientras el máster
-  // grababa la imagen real. La vigente normaliza a BGRA en GPU antes
-  // de bajar y fija I420 a la entrada del jpegenc.
+  // La pierna cambió DELIBERADAMENTE dos veces: la original de la
+  // v3.4.8 (con filtros framerate=6/1 y width=640) torcía la
+  // negociación compartida y entregaba fotogramas VERDES; la vigente
+  // es la probada por sonda en la tubería completa (v3.5.0).
   assert.ok(texto.includes('tprog. ! queue max-size-buffers=2 leaky=downstream ! d3d11download ! videoconvert ! jpegenc quality=65 ! multifilesink'), 'la pierna del monitor es EXACTAMENTE la probada en la tubería completa (sondas A/B en la máquina de Luis, 2026-11-18): DESCARGA PRIMERO y ni un filtro fijo ni conversor de GPU — la pierna con d3d11convert primero mató la fuente por not-negotiated a los 0,7 s (a-master.mp4 = 0 bytes) porque disputa la fijación de la salida del compositor contra la rama del codificador; la de descarga primero no impone formato alguno, el compositor queda anclado por el codificador y fluyó todo (b-master.mp4 = 222 MB y b-frame-*.jpg de ~206 KB rotando). El límite de fotogramas lo hace el bombeo, no la tubería.');
   assert.ok(tokens.includes('location=C:/Users/apere/AppData/Local/Temp/podcastudio-monitor-123/frame-%05d.jpg'), 'la ruta del multifilesink va con barras normales y patrón frame-%05d.jpg');
   assert.ok(tokens.includes('max-files=3'));
@@ -156,7 +155,7 @@ test('v3.4.8 · calentamiento: la fábrica exporta precalentar() y main.js lo ll
 test('v3.4.8 · bombeo: onFrame con data URL JPEG, intervalo de 200 ms y limpieza en stop/muerte', () => {
   assert.ok(motorSource.includes('function iniciarBombeoMonitor'), 'falta el bombeo');
   assert.ok(motorSource.includes('data:image/jpeg;base64,'), 'los fotogramas viajan como data URL JPEG');
-  assert.ok(motorSource.includes('}, 200);'), 'el bombeo revisa cada ~200 ms');
+  assert.ok(motorSource.includes(', 200)'), 'el bombeo revisa cada ~200 ms');
   assert.ok(motorSource.includes('function limpiarMonitor()'), 'falta la limpieza del monitor');
   const limpiezas = motorSource.split('limpiarMonitor();').length - 1;
   assert.ok(limpiezas >= 3, `limpiarMonitor debe llamarse en stop, en la muerte y en el arranque fallido (hay ${limpiezas})`);
@@ -303,9 +302,89 @@ test('v3.4.8 · bombeo real: el fotograma escrito en la carpeta llega por onFram
 // imágenes truncadas al monitor.
 test('v3.4.10 · el bombeo del monitor exige el JPEG completo (FF D9)', () => {
   const src = fs.readFileSync(new URL('../electron/native-engine.js', import.meta.url), 'utf8');
-  const i = src.indexOf('function iniciarBombeoMonitor');
-  assert.ok(i > 0, 'el bombeo existe');
+  // v3.6.0: la lectura vive en el pulso compartido crearPulsoFotograma
+  // (lo usan el monitor de programa y los monitores por fuente).
+  const i = src.indexOf('function crearPulsoFotograma');
+  assert.ok(i > 0, 'el pulso del bombeo existe');
   const tramo = src.slice(i, i + 2600);
   assert.ok(/0xFF/.test(tramo) && /0xD9/.test(tramo), 'la comprobación FF D9 está en el bombeo');
-  assert.ok(tramo.indexOf('0xD9') < tramo.indexOf('onFrame('), 'la comprobación va ANTES de entregar el fotograma');
+  assert.ok(tramo.indexOf('0xD9') < tramo.indexOf('entregar('), 'la comprobación va ANTES de entregar el fotograma');
+});
+
+// ---------------------------------------------------------------------------
+// (f) v3.6.0 — monitores POR FUENTE (baldosas vivas): una pierna de la
+// forma probada colgando de un tee en CADA cadena de fuente, bombeo por
+// onSourceFrame y cableado hasta la baldosa de App.jsx.
+// ---------------------------------------------------------------------------
+
+const DIR_FUENTE_A = 'C:\\Users\\apere\\AppData\\Local\\Temp\\podcastudio-monitor-123\\src-0';
+const DIR_FUENTE_B = 'C:\\Users\\apere\\AppData\\Local\\Temp\\podcastudio-monitor-123\\src-1';
+const FUENTES_DOS = [
+  { deviceIndex: 0, devicePath: null, caps: CAPS },
+  { deviceIndex: 1, devicePath: null, caps: { width: 1280, height: 720, framerate: 30, format: 'NV12', raw: 'video/x-raw' } },
+];
+
+test('v3.6.0 · tubería con sourceMonitorDirs: un tee y una pierna probada por fuente', () => {
+  const tokens = buildPipelineArgs({
+    session: 'record', caps: CAPS, encoder: 'nvh264enc', outFile: 'C:\\x\\m.mp4',
+    sources: FUENTES_DOS, programIndex: 0, monitorFrames: true, monitorDir: MONITOR_DIR,
+    sourceMonitorDirs: [DIR_FUENTE_A, DIR_FUENTE_B],
+  });
+  const texto = tokens.join(' ');
+  assert.ok(texto.includes('tee name=tsrc0'), 'la cadena de programa lleva su tee de monitor');
+  assert.ok(texto.includes('tsrc0. ! queue ! d3d11compositor'), 'el tee de programa enlaza al compositor');
+  assert.ok(texto.includes('tsrc0. ! queue max-size-buffers=2 leaky=downstream ! d3d11download ! videoconvert ! jpegenc quality=65 ! multifilesink location=C:/Users/apere/AppData/Local/Temp/podcastudio-monitor-123/src-0/frame-%05d.jpg'), 'la pierna de la fuente 0 es la probada y vuelca en SU directorio');
+  assert.ok(texto.includes('tee name=tsrc1'), 'la cadena PiP lleva su tee de monitor');
+  assert.ok(texto.includes('tsrc1. ! queue max-size-buffers=2 leaky=downstream ! d3d11download ! videoconvert ! jpegenc quality=65 ! multifilesink location=C:/Users/apere/AppData/Local/Temp/podcastudio-monitor-123/src-1/frame-%05d.jpg'), 'la pierna de la fuente 1 es la probada y vuelca en SU directorio');
+  assert.ok(texto.includes('tprog. ! queue max-size-buffers=2 leaky=downstream ! d3d11download ! videoconvert ! jpegenc'), 'la pierna de programa sigue presente');
+});
+
+test('v3.6.0 · SIN sourceMonitorDirs no hay ni un tee de fuente (byte-seguridad)', () => {
+  const tokens = buildPipelineArgs({
+    session: 'record', caps: CAPS, encoder: 'nvh264enc', outFile: 'C:\\x\\m.mp4',
+    sources: FUENTES_DOS, programIndex: 0, monitorFrames: true, monitorDir: MONITOR_DIR,
+  });
+  const texto = tokens.join(' ');
+  assert.ok(!texto.includes('tsrc'), 'sin la opción no aparece ningún tee de fuente');
+});
+
+test('v3.6.0 · una sola fuente con sourceMonitorDirs: la pierna cuelga de su cadena', () => {
+  const tokens = buildPipelineArgs({
+    session: 'record', caps: CAPS, encoder: 'nvh264enc', outFile: 'C:\\x\\m.mp4',
+    monitorFrames: true, monitorDir: MONITOR_DIR, sourceMonitorDirs: [DIR_FUENTE_A],
+  });
+  const texto = tokens.join(' ');
+  assert.ok(texto.includes('tee name=tsrc0'), 'la cadena única lleva su tee');
+  assert.ok(texto.includes('src-0/frame-%05d.jpg'), 'y su pierna vuelca en src-0');
+});
+
+test('v3.6.0 · bombeo real por fuente: el fotograma de src-0 llega por onSourceFrame(0) y stop() borra todo', async () => {
+  const recibidos = [];
+  const { engine } = crearMotorStub(() => VIDEO_UNA, { onSourceFrame: (indice, url) => recibidos.push({ indice, url }) });
+  const antes = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('podcastudio-monitor-')));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'podcastudio-test-srcpump-'));
+  const res = await engine.start({ session: 'record', outDir, monitorFrames: true });
+  assert.equal(res.success, true, `start() con monitor debe arrancar: ${res.error || ''}`);
+  const nuevas = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('podcastudio-monitor-') && !antes.has(n));
+  assert.equal(nuevas.length, 1, 'la sesión crea UNA carpeta de monitor');
+  const dirMonitor = path.join(os.tmpdir(), nuevas[0]);
+  const dirFuente = path.join(dirMonitor, 'src-0');
+  assert.ok(fs.existsSync(dirFuente), 'la sesión crea el subdirectorio de la fuente 0');
+  const jpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0xFF, 0xD9]);
+  fs.writeFileSync(path.join(dirFuente, 'frame-00001.jpg'), jpeg);
+  assert.ok(await esperarHasta(() => recibidos.length >= 1, 4000), 'el bombeo por fuente debe entregar el fotograma');
+  assert.equal(recibidos[0].indice, 0, 'el fotograma llega con su índice de fuente');
+  assert.ok(recibidos[0].url.startsWith('data:image/jpeg;base64,'), 'viaja como data URL JPEG');
+  await engine.stop();
+  assert.ok(!fs.existsSync(dirMonitor), 'stop() borra la carpeta del monitor con sus fuentes');
+});
+
+test('v3.6.0 · cableado de baldosas: main/preload/App llevan la señal por fuente', () => {
+  const main = fs.readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8');
+  const preload = fs.readFileSync(new URL('../electron/preload.js', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.ok(main.includes("onSourceFrame") && main.includes("'native-source-frame'"), 'main.js reenvía por native-source-frame');
+  assert.ok(preload.includes('onNativeSourceFrame'), 'preload expone onNativeSourceFrame');
+  assert.ok(app.includes('onNativeSourceFrame') && app.includes('nativeSourceFrames'), 'App se suscribe y guarda los fotogramas por fuente');
+  assert.ok(app.includes('nativeSourceSlotsRef') && app.includes('frameFuenteTile'), 'App mapea índice→ranura y pinta la baldosa con su fotograma');
 });

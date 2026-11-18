@@ -545,6 +545,22 @@ function buildPipelineArgs(opts) {
   const addressingMode = direccionPrograma.addressingMode;
   const usedDeviceIndexFallback = direccionPrograma.usedDeviceIndexFallback;
   tokens.push(direccionPrograma.token);
+  // v3.6.0 — MONITORES POR FUENTE (baldosas vivas durante la sesión,
+  // orden de Luis 2026-11-18: «cada baldosa debe funcionar con su
+  // cámara»): con opts.sourceMonitorDirs (array por ÍNDICE DE FUENTE
+  // con el directorio de cada una), cada cadena de fuente lleva un tee
+  // ANTES del compositor y de él cuelga la MISMA pierna probada del
+  // monitor de programa (descarga primero, sin filtros: la lección de
+  // negociación de la v3.5.0 vale igual aquí — la pierna no impone
+  // nada y la cadena queda anclada por su propia fuente). El
+  // anfitrión bombea cada directorio a su baldosa. Sin la opción, ni
+  // un token nuevo: la tubería queda byte-idéntica.
+  const dirsFuente = Array.isArray(o.sourceMonitorDirs) ? o.sourceMonitorDirs : null;
+  const empujarPiernaFuente = (tee, dir) => {
+    const loc = `${String(dir).replace(/\\/g, '/')}/frame-%05d.jpg`;
+    tokens.push(`${tee}.`, '!', 'queue', 'max-size-buffers=2', 'leaky=downstream', '!', 'd3d11download', '!', 'videoconvert', '!', 'jpegenc', 'quality=65', '!', 'multifilesink', `location=${loc}`, 'max-files=3', 'post-messages=false');
+  };
+  let piernaProgramaPendiente = null;
   // v3.2.1 — forma PROBADA del Hito 1 B: del compositor al tee de
   // programa SOLO hay una queue. El d3d11convert + caps forzado
   // (memory:D3D11Memory, NV12, colorimetry=bt709) que el Hito 2 metió
@@ -553,7 +569,13 @@ function buildPipelineArgs(opts) {
   // vivo de la v3.2.0): fuera. El codificador se alimenta del tee con
   // los caps que el propio compositor negocia, como en la tubería que
   // grabó y transmitió de verdad.
-  tokens.push('!', capsElegido, '!', 'd3d11upload', '!', 'd3d11convert', '!', 'd3d11compositor', 'name=mix');
+  if (dirsFuente && dirsFuente[programIndex]) {
+    const teeProg = `tsrc${programIndex}`;
+    tokens.push('!', capsElegido, '!', 'd3d11upload', '!', 'd3d11convert', '!', 'tee', `name=${teeProg}`, `${teeProg}.`, '!', 'queue', '!', 'd3d11compositor', 'name=mix');
+    piernaProgramaPendiente = { tee: teeProg, dir: dirsFuente[programIndex] };
+  } else {
+    tokens.push('!', capsElegido, '!', 'd3d11upload', '!', 'd3d11convert', '!', 'd3d11compositor', 'name=mix');
+  }
   // v3.3.0 — LAYOUT ESTÁTICO multicámara (solo con sources explícitas;
   // sin sources no se emite NINGÚN token nuevo y la tubería es la de
   // siempre): lienzo = caps de programa. Orden de pads: la fuente de
@@ -588,6 +610,11 @@ function buildPipelineArgs(opts) {
       }
     }
   }
+  // v3.6.0: la pierna de la fuente de PROGRAMA se emite AQUÍ, tras las
+  // propiedades de los pads del compositor (emitirla antes movería el
+  // contexto de elemento del parser y las sink_N:: dejarían de caer
+  // sobre mix).
+  if (piernaProgramaPendiente) empujarPiernaFuente(piernaProgramaPendiente.tee, piernaProgramaPendiente.dir);
   tokens.push('mix.', '!', 'queue', '!', 'tee', 'name=tprog');
 
   // v3.3.0 — cadenas de las fuentes PiP: cada una captura, sube a D3D11,
@@ -598,7 +625,13 @@ function buildPipelineArgs(opts) {
     for (const entrada of ordenPads.slice(1)) {
       const f = fuentes[entrada.indiceFuente] || {};
       const direccionPip = resolverDireccionFuente(f.deviceIndex, f.devicePath, o.addressingMode);
-      tokens.push('mfvideosrc', direccionPip.token, '!', textoCaps(f.caps || caps), '!', 'd3d11upload', '!', 'd3d11convert', '!', 'mix.');
+      if (dirsFuente && dirsFuente[entrada.indiceFuente]) {
+        const teePip = `tsrc${entrada.indiceFuente}`;
+        tokens.push('mfvideosrc', direccionPip.token, '!', textoCaps(f.caps || caps), '!', 'd3d11upload', '!', 'd3d11convert', '!', 'tee', `name=${teePip}`, `${teePip}.`, '!', 'queue', '!', 'mix.');
+        empujarPiernaFuente(teePip, dirsFuente[entrada.indiceFuente]);
+      } else {
+        tokens.push('mfvideosrc', direccionPip.token, '!', textoCaps(f.caps || caps), '!', 'd3d11upload', '!', 'd3d11convert', '!', 'mix.');
+      }
     }
   }
 
@@ -791,6 +824,8 @@ function createNativeEngine(deps) {
   // v3.4.8: callback OPCIONAL de fotogramas del monitor de sesión
   // (data URL JPEG); sin él no hay bombeo aunque la sesión lo pida.
   const onFrame = typeof d.onFrame === 'function' ? d.onFrame : null;
+  // v3.6.0: fotogramas por FUENTE (baldosas vivas): onSourceFrame(indice, dataUrl).
+  const onSourceFrame = typeof d.onSourceFrame === 'function' ? d.onSourceFrame : null;
   // v3.4.9: tiempos de la compuerta de flujo [aviso, corte] en ms
   // (las pruebas los acortan; producción usa los declarados aquí).
   const flujoGateMs = Array.isArray(d.flujoGateMs) && d.flujoGateMs.length === 2
@@ -1174,10 +1209,14 @@ function createNativeEngine(deps) {
   let monitorInterval = null;
   let monitorDirVivo = null;
   let ultimoFotogramaClave = null;
+  // v3.6.0: bombeos por fuente (un intervalo por directorio de fuente).
+  let bombeosFuente = [];
 
   function pararBombeoMonitor() {
     if (monitorInterval) { clearInterval(monitorInterval); monitorInterval = null; }
     ultimoFotogramaClave = null;
+    for (const b of bombeosFuente) { try { clearInterval(b.timer); } catch (e) {} }
+    bombeosFuente = [];
   }
 
   function limpiarMonitor() {
@@ -1188,38 +1227,60 @@ function createNativeEngine(deps) {
     }
   }
 
-  function iniciarBombeoMonitor(dir) {
-    limpiarMonitor();
-    if (!dir || !onFrame) return;
-    monitorDirVivo = dir;
-    monitorInterval = setInterval(() => {
+  // Un pulso de bombeo sobre UN directorio: lee el frame-*.jpg más
+  // nuevo y, si su clave (nombre@mtime) cambió y el JPEG está COMPLETO
+  // (FF D9 al final — v3.4.10: leer a mitad de la escritura del
+  // multifilesink entregaba fotogramas truncados), lo entrega como
+  // data URL. El estado de clave vive en el objeto `estado` del
+  // llamador: el MISMO mecanismo sirve al monitor de programa y a los
+  // monitores por fuente (v3.6.0), sin duplicar la lógica.
+  function crearPulsoFotograma(dir, estado, entregar) {
+    return () => {
       try {
-        if (!monitorDirVivo) return;
         let nombres = [];
-        try { nombres = fs.readdirSync(monitorDirVivo); } catch (e) { return; }
+        try { nombres = fs.readdirSync(dir); } catch (e) { return; }
         const entradas = [];
         for (const nombre of nombres) {
           if (!/^frame-\d+\.jpg$/.test(nombre)) continue;
-          try { entradas.push({ nombre, mtimeMs: fs.statSync(path.join(monitorDirVivo, nombre)).mtimeMs }); } catch (e) {}
+          try { entradas.push({ nombre, mtimeMs: fs.statSync(path.join(dir, nombre)).mtimeMs }); } catch (e) {}
         }
         const elegido = elegirFotogramaMasNuevo(entradas);
         if (!elegido) return;
         const clave = `${elegido.nombre}@${elegido.mtimeMs}`;
-        if (clave === ultimoFotogramaClave) return;
+        if (clave === estado.clave) return;
         let datos = null;
-        try { datos = fs.readFileSync(path.join(monitorDirVivo, elegido.nombre)); } catch (e) { return; }
+        try { datos = fs.readFileSync(path.join(dir, elegido.nombre)); } catch (e) { return; }
         if (!datos || datos.length === 0) return;
-        // v3.4.10: solo se entregan JPEG COMPLETOS (marca de fin de
-        // imagen FF D9): leer el archivo a mitad de la escritura del
-        // multifilesink entregaba fotogramas truncados que el
-        // monitor pintaba a medias o rechazaba en silencio. Si está
-        // incompleto no se marca la clave: el siguiente pulso lo
-        // reintenta ya cerrado.
         if (datos.length < 2 || datos[datos.length - 2] !== 0xFF || datos[datos.length - 1] !== 0xD9) return;
-        ultimoFotogramaClave = clave;
-        try { onFrame(`data:image/jpeg;base64,${datos.toString('base64')}`); } catch (e) {}
+        estado.clave = clave;
+        try { entregar(`data:image/jpeg;base64,${datos.toString('base64')}`); } catch (e) {}
       } catch (e) {}
-    }, 200);
+    };
+  }
+
+  function iniciarBombeoMonitor(dir) {
+    limpiarMonitor();
+    if (!dir) return;
+    // La carpeta se registra para limpieza SIEMPRE (aunque falte
+    // onFrame): los bombeos por fuente escriben dentro de ella y su
+    // borrado no puede depender de que exista el callback de programa.
+    monitorDirVivo = dir;
+    if (!onFrame) return;
+    const estado = { get clave() { return ultimoFotogramaClave; }, set clave(v) { ultimoFotogramaClave = v; } };
+    monitorInterval = setInterval(crearPulsoFotograma(dir, estado, (url) => onFrame(url)), 200);
+  }
+
+  // v3.6.0: bombeos por fuente — un intervalo por directorio de
+  // fuente, entregando por onSourceFrame(indice, dataUrl) para que
+  // cada baldosa pinte SU cámara durante la sesión.
+  function iniciarBombeosFuente(dirs) {
+    if (!Array.isArray(dirs) || !onSourceFrame) return;
+    dirs.forEach((dir, indice) => {
+      if (!dir) return;
+      const estado = { clave: null };
+      const timer = setInterval(crearPulsoFotograma(dir, estado, (url) => onSourceFrame(indice, url)), 200);
+      bombeosFuente.push({ timer });
+    });
   }
 
   // v3.4.9 — COMPUERTA DE FLUJO. Una tubería puede arrancar «bien»
@@ -1414,6 +1475,9 @@ function createNativeEngine(deps) {
       // no emite ningún token nuevo.
       monitorFrames: !!contexto.monitorFrames,
       monitorDir: contexto.monitorDir || null,
+      // v3.6.0: los directorios por fuente viajan en el contexto para
+      // que los reintentos reconstruyan las piernas de las baldosas.
+      sourceMonitorDirs: contexto.sourceMonitorDirs || null,
     };
   }
 
@@ -1824,12 +1888,25 @@ function createNativeEngine(deps) {
     // sesión. Si la carpeta no se puede crear, la sesión va SIN
     // monitor y queda declarado: nunca tumba el arranque.
     let monitorDir = null;
+    let sourceMonitorDirs = null;
     if (opts.monitorFrames === true && session !== 'preview') {
       const candidato = path.join(os.tmpdir(), `podcastudio-monitor-${Date.now()}`);
       try {
         fs.mkdirSync(candidato, { recursive: true });
         monitorDir = candidato;
         log(`Monitor de sesión: fotogramas del programa en ${candidato} (temporal; se borra al detener la sesión).`);
+        // v3.6.0: un subdirectorio por FUENTE (baldosas vivas): el
+        // constructor cuelga una pierna de monitor de cada cadena y el
+        // bombeo entrega cada señal a su baldosa. Si un subdirectorio
+        // no se puede crear, esa fuente va sin baldosa viva
+        // (declarado en el registro), nunca tumba la sesión.
+        const totalFuentes = fuentesBuilder && fuentesBuilder.length > 0 ? fuentesBuilder.length : 1;
+        sourceMonitorDirs = [];
+        for (let i = 0; i < totalFuentes; i++) {
+          const sub = path.join(candidato, `src-${i}`);
+          try { fs.mkdirSync(sub, { recursive: true }); sourceMonitorDirs.push(sub); }
+          catch (e) { sourceMonitorDirs.push(null); log(`Monitor de sesión: no se pudo crear la carpeta de la fuente ${i} (${e.message}); esa baldosa va sin señal del motor (declarado).`); }
+        }
       } catch (e) {
         log(`Monitor de sesión: no se pudo crear su carpeta temporal (${e.message}); la sesión va sin monitor (declarado).`);
       }
@@ -1841,6 +1918,8 @@ function createNativeEngine(deps) {
       // v3.4.8: monitor de la sesión (monitorDir null = sin rama).
       monitorFrames: !!monitorDir,
       monitorDir,
+      // v3.6.0: directorios de monitor por fuente (null = sin baldosas vivas).
+      sourceMonitorDirs,
       // v3.3.0: fuentes multicámara que entraron de verdad (null = la
       // sesión de una sola cámara de siempre). omitPreviewBranch queda
       // SIEMPRE en false desde la corrección tras la compuerta: la
@@ -1967,6 +2046,7 @@ function createNativeEngine(deps) {
     // sesión (los reintentos declarados relanzan la MISMA tubería con
     // la MISMA carpeta: el bombeo no se duplica ni se detiene).
     if (contexto && contexto.monitorDir) iniciarBombeoMonitor(contexto.monitorDir);
+    if (contexto && contexto.sourceMonitorDirs) iniciarBombeosFuente(contexto.sourceMonitorDirs);
     return { success: true };
   }
 
@@ -2012,9 +2092,8 @@ function createNativeEngine(deps) {
 
   async function stop() {
     intentionalStop = true;
-    // v3.4.8: la parada detiene el bombeo del monitor y borra su
-    // carpeta temporal (idempotente con la limpieza por muerte).
-    limpiarMonitor();
+    // Detiene los intervalos de bombeo de inmediato para no saturar el canal IPC.
+    pararBombeoMonitor();
     // v3.3.0: stop() mata la sesión Y su vista previa independiente
     // (incluida la sesión 'preview' servida por el propio previewProc).
     matarPreview();
@@ -2033,6 +2112,10 @@ function createNativeEngine(deps) {
         log('GStreamer no confirmó su cierre en 5 s tras la orden de parada; se suelta su referencia (declarado).');
       }
     }
+
+    // v3.4.8/v3.6.0: con GStreamer ya cerrado, ahora es seguro borrar la
+    // carpeta temporal del monitor sin provocar errores de multifilesink.
+    limpiarMonitor();
 
     // Oyente: espera su salida hasta 15 s (sondeo de 250 ms); si no, se mata.
     if (listenerProc && !listenerExited) {

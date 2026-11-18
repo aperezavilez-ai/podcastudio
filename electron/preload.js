@@ -152,5 +152,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // v3.4.8: fotogramas del monitor de sesión (data URL JPEG de la
     // señal del motor), mismo patrón que onState.
     onNativeFrame: (cb) => { const h = (_e, dataUrl) => cb(dataUrl); ipcRenderer.on('native-engine-frame', h); return () => ipcRenderer.removeListener('native-engine-frame', h); },
+    // v3.6.0: fotogramas por FUENTE (baldosas vivas): cb(indice, dataUrl).
+    onNativeSourceFrame: (cb) => { const h = (_e, payload) => { if (payload && typeof payload.indice === 'number') cb(payload.indice, payload.dataUrl); }; ipcRenderer.on('native-source-frame', h); return () => ipcRenderer.removeListener('native-source-frame', h); },
   },
 });

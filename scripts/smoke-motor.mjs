@@ -263,15 +263,23 @@ async function main() {
     // grabaría a ciegas otra vez. Si falla, NO se publica.
     {
       const fotogramas = [];
+      // v3.6.0: fotogramas POR FUENTE (baldosas vivas) de la misma
+      // sesión de monitor: si hay ≥2 cámaras, la sesión corre
+      // multicámara y cada fuente debe entregar sus fotogramas.
+      const fotogramasFuente = {};
       const engineMonitor = createNativeEngine({
         ffmpegPath,
         log: (linea) => console.log(linea),
         onState: () => {},
         onFrame: (dataUrl) => { fotogramas.push(dataUrl); },
+        onSourceFrame: (indice, dataUrl) => { (fotogramasFuente[indice] ||= []).push(dataUrl); },
       });
       const outDirMonitor = path.join(outDir, 'monitor');
       try { fs.mkdirSync(outDirMonitor, { recursive: true }); } catch (e) {}
-      const resMonitor = await engineMonitor.start({ session: 'record', outDir: outDirMonitor, monitorFrames: true });
+      const conDosFuentes = nombresMulti.length >= 2;
+      const resMonitor = await engineMonitor.start(conDosFuentes
+        ? { session: 'record', sources: [nombresMulti[0], nombresMulti[1]], programIndex: 0, outDir: outDirMonitor, monitorFrames: true }
+        : { session: 'record', outDir: outDirMonitor, monitorFrames: true });
       if (!resMonitor?.success) {
         registrar('monitor', false, `start() con monitorFrames no tuvo éxito: ${resMonitor?.error || 'sin detalle del motor'}.`);
         try { await engineMonitor.stop(); } catch (e) {}
@@ -322,6 +330,42 @@ async function main() {
             registrar('monitor', false, `llegaron ${validos} fotogramas JPEG válidos pero el contenido NO es imagen real: ${contenidoDetalle}.`);
           } else {
             registrar('monitor', false, `se exigían ≥2 fotogramas JPEG válidos vía onFrame y llegaron ${fotogramas.length} aviso(s), ${validos} JPEG válido(s): el monitor máster quedaría en SIN SEÑAL.`);
+          }
+          // v3.6.0 — BALDOSAS (bloqueante cuando la sesión fue
+          // multicámara): CADA fuente debe haber entregado ≥2 JPEG
+          // válidos por onSourceFrame y el último fotograma de la
+          // fuente 1 debe traer IMAGEN REAL (misma exigencia de
+          // contenido que el programa): una baldosa en color sólido o
+          // sin señal es el defecto que esta compuerta existe para
+          // cazar. Con una sola cámara es SKIP declarado.
+          if (!conDosFuentes) {
+            console.log('SMOKE baldosas: SKIP — la sesión de monitor corrió con una sola cámara; las baldosas por fuente se comprueban cuando hay ≥2.');
+          } else {
+            const contarValidos = (lista) => (lista || []).filter((f) => {
+              if (typeof f !== 'string' || !f.startsWith('data:image/jpeg;base64,')) return false;
+              try { const b = Buffer.from(f.slice('data:image/jpeg;base64,'.length), 'base64'); return b.length > 2 && b[0] === 0xFF && b[1] === 0xD8; } catch (e) { return false; }
+            }).length;
+            const v0 = contarValidos(fotogramasFuente[0]);
+            const v1 = contarValidos(fotogramasFuente[1]);
+            let contenido1Ok = false;
+            let detalle1 = 'sin fotograma de la fuente 1 analizable';
+            const ultimo1 = [...(fotogramasFuente[1] || [])].reverse().find((f) => typeof f === 'string' && f.startsWith('data:image/jpeg;base64,'));
+            if (ultimo1 && ffmpegPath) {
+              try {
+                const p1 = path.join(outDirMonitor, 'frame-contenido-fuente1.jpg');
+                fs.writeFileSync(p1, Buffer.from(ultimo1.slice('data:image/jpeg;base64,'.length), 'base64'));
+                const rs1 = await ejecutar(ffmpegPath, ['-hide_banner', '-i', p1, '-vf', 'signalstats,metadata=mode=print', '-f', 'null', '-'], 30000);
+                const u1 = esFotogramaUniforme(parseSignalStats(rs1.stderr || ''));
+                if (u1 === false) { contenido1Ok = true; detalle1 = 'el fotograma de la fuente 1 trae imagen real'; }
+                else if (u1 === true) { detalle1 = 'el fotograma de la fuente 1 es un COLOR SÓLIDO'; }
+                else { detalle1 = 'signalstats no midió el fotograma de la fuente 1'; }
+              } catch (e) { detalle1 = `no se pudo analizar la fuente 1 (${e.message})`; }
+            }
+            if (v0 >= 2 && v1 >= 2 && contenido1Ok) {
+              registrar('baldosas', true, `onSourceFrame entregó ${v0} JPEG válidos de la fuente 0 y ${v1} de la fuente 1, y ${detalle1}: cada baldosa recibe la señal de SU cámara durante la sesión.`);
+            } else {
+              registrar('baldosas', false, `fuente 0: ${v0} JPEG válido(s); fuente 1: ${v1} JPEG válido(s); contenido fuente 1: ${detalle1}. Se exigían ≥2 por fuente e imagen real en la fuente 1.`);
+            }
           }
         }
       }

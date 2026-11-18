@@ -3127,6 +3127,8 @@ const nativeEngineHost = createNativeEngine({
   // v3.4.8: fotogramas del monitor de sesión (la señal DEL MOTOR para
   // el monitor máster de la ventana) por su propio canal IPC.
   onFrame: (dataUrl) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native-engine-frame', dataUrl); },
+  // v3.6.0: fotogramas por FUENTE (baldosas vivas durante la sesión).
+  onSourceFrame: (indice, dataUrl) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native-source-frame', { indice, dataUrl }); },
 });
 
 // v3.4.8: calentamiento de la enumeración de dispositivos — corre en
