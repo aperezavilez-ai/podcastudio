@@ -231,7 +231,7 @@ export default function MultiFormatExportModal({
     } catch (err) {
       if (!cancelRef.current) {
         console.error('Error al exportar formato:', err)
-        setClipNotice({ type: 'error', text: 'Hubo un error al reencuadrar el video para ' + preset.label })
+        setClipNotice({ type: 'error', text: err?.message ? `Error al exportar ${preset.label}: ${err.message}` : ('Hubo un error al reencuadrar el video para ' + preset.label) })
       }
     } finally {
       setConvertingKey(null)

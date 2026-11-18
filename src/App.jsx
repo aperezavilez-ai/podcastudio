@@ -2236,7 +2236,7 @@ function PodcastStudioApp() {
     };
 
     const sourceNamesEfectivos = (Array.isArray(st.sourceNames) && st.sourceNames.length > 0) ? st.sourceNames : (st.cameraName ? [st.cameraName] : []);
-    if (FASES_MARCHA_NATIVAS.includes(phase) && Array.isArray(st.sourceNames) && (st.sourceNames.length > 0 || sourceNamesEfectivos.length > 0)) {
+    if (isNativeEngineEnabled() && FASES_MARCHA_NATIVAS.includes(phase) && Array.isArray(st.sourceNames) && (st.sourceNames.length > 0 || sourceNamesEfectivos.length > 0)) {
       let cancelado = false;
       (async () => {
         for (const nombreCrudo of (st.sourceNames.length > 0 ? st.sourceNames : sourceNamesEfectivos)) {
@@ -2523,15 +2523,6 @@ function PodcastStudioApp() {
   // al arrancar). La primera construcción de la v3.4.6 los traía antes
   // de isStreaming y la app no abría; la batería lo vigila.
   // ==========================================================================
-  useEffect(() => {
-    const prog = nativeSessionProgramRef.current;
-    if (!prog) return;
-    if (!isRecording && !isStreaming) return;
-    if (activeCam === prog) return;
-    setActiveCam(prog);
-    showToast('Durante la sesión nativa la cámara de programa no cambia: es la que el motor tomó al iniciar. Detén la sesión para cambiarla.', 'warning', 6000);
-  }, [activeCam, isRecording, isStreaming]);
-
   useEffect(() => {
     if (!isRecording && !isStreaming) nativeSessionProgramRef.current = null;
   }, [isRecording, isStreaming]);
@@ -4757,7 +4748,7 @@ function PodcastStudioApp() {
     // v3.4.2: restaurado el gobierno nativo del botón (fc014aa lo había
     // desviado a la cadena heredada, cuyo flujo nunca llega al núcleo:
     // la grabación moría sin rangos; ver LEEME-v342).
-    if (window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
+    if (isNativeEngineEnabled() && window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
       if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
         await detenerGrabacionNativa();
         return;
@@ -5162,7 +5153,7 @@ function PodcastStudioApp() {
       // hace el MOTOR NATIVO con las URL que YA compuso
       // buildStreamDestinations (servidor+clave una sola vez). Si el
       // motor no está, aviso visible y cadena anterior.
-      if (window.api && nativeGstAvailable) {
+      if (isNativeEngineEnabled() && window.api && nativeGstAvailable) {
         await iniciarTransmisionNativa(activeTargets);
         return;
       }
