@@ -127,13 +127,21 @@ public class SplashForm : Form
         {
             try
             {
-                // Limpiar procesos huérfanos de ffmpeg o lanzadores duplicados
+                // Limpiar procesos zombis huérfanos que impiden que el nuevo Electron adquiera el bloqueo
                 try
                 {
                     Process currentProc = Process.GetCurrentProcess();
                     foreach (Process p in Process.GetProcessesByName("PodcastStudio"))
                     {
                         if (p.Id != currentProc.Id) { try { p.Kill(); } catch {} }
+                    }
+                    foreach (Process p in Process.GetProcessesByName("electron"))
+                    {
+                        try { p.Kill(); } catch {}
+                    }
+                    foreach (Process p in Process.GetProcessesByName("ffmpeg"))
+                    {
+                        try { p.Kill(); } catch {}
                     }
                 }
                 catch {}
@@ -156,6 +164,7 @@ public class SplashForm : Form
 
                 // Detección sincronizada: esperar hasta que la ventana de PodcastStudio esté visible
                 int waitedMs = 0;
+                bool readyDetected = false;
                 while (waitedMs < 25000)
                 {
                     Thread.Sleep(30);
@@ -195,6 +204,7 @@ public class SplashForm : Form
                     if (File.Exists(signalFile))
                     {
                         try { File.Delete(signalFile); } catch {}
+                        readyDetected = true;
                         break;
                     }
 
@@ -205,10 +215,24 @@ public class SplashForm : Form
                         if (winHwnd != IntPtr.Zero && Program.IsWindowVisible(winHwnd))
                         {
                             try { Program.SetForegroundWindow(winHwnd); } catch {}
+                            readyDetected = true;
                             break;
                         }
                     }
                     catch {}
+                }
+
+                if (!readyDetected)
+                {
+                    this.BeginInvoke(new Action(() =>
+                    {
+                        _isClosing = true;
+                        if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); }
+                        MessageBox.Show("Tiempo de espera agotado al conectar con el estudio.\nPor favor, vuelva a intentar.", "PodcaStudio", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        this.Close();
+                        Environment.Exit(1);
+                    }));
+                    return;
                 }
 
                 // Asegurar que la ventana principal de PodcastStudio tenga foco
@@ -220,7 +244,7 @@ public class SplashForm : Form
                 catch {}
 
                 // Breve pausa para asegurar renderizado en pantalla antes de cerrar el splash
-                Thread.Sleep(120);
+                Thread.Sleep(100);
 
                 // Cerrar splash y terminar el launcher de forma 100% limpia sin dejar procesos zombis
                 this.BeginInvoke(new Action(() =>

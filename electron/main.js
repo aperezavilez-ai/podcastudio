@@ -23,9 +23,6 @@ const { spawn, exec, spawnSync } = require('child_process');
 const net = require('net');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegPath = require('ffmpeg-static');
-const express = require('express');
-const https = require('https');
-const { WebSocketServer } = require('ws');
 const readySignalPath = path.join(os.tmpdir(), 'podcaststudio_ready.signal');
 try { if (fs.existsSync(readySignalPath)) fs.unlinkSync(readySignalPath); } catch (e) {}
 const { setupNativeEngineIPC } = require('./media-engine/bridge');
@@ -208,7 +205,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500, height: 900, title: "PodcastStudio",
     icon: iconPath,
-    show: false,
+    show: true,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
@@ -225,6 +222,15 @@ function createWindow() {
     },
     backgroundColor: '#0a0a0a',
   });
+
+  mainWindow.maximize();
+  mainWindow.show();
+  mainWindow.focus();
+
+  // Señalizar al launcher que la ventana ya está en pantalla y visible
+  try {
+    fs.writeFileSync(readySignalPath, '1', 'utf8');
+  } catch (e) {}
 
   mainWindow.setMenu(null);
   if (mainWindow.removeMenu) mainWindow.removeMenu();
@@ -246,19 +252,11 @@ function createWindow() {
     }
   };
 
-  // Mostrar la ventana ÚNICAMENTE cuando la app React esté completamente montada y lista
   ipcMain.on('app-ui-ready', (event) => {
-    console.log('[Main] Received app-ui-ready signal from renderer');
-    showWindowSafely();
-  });
-
-  mainWindow.once('ready-to-show', () => {
-    console.log('[Main] ready-to-show fired - mostrando ventana');
     showWindowSafely();
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
-    console.log('[Main] did-finish-load fired');
     showWindowSafely();
     // Autoprueba automática del Motor PodcastStudio (v3.0.0): a los
     // 2,5 s de cargar la UI, solo si no hay streaming ni grabación en
@@ -270,15 +268,6 @@ function createWindow() {
         }
       } catch (e) {}
     }, 2500);
-  });
-
-  // Temporizador de respaldo garantizado ultra-rápido por si no disparan los eventos
-  const fallbackShowTimer = setTimeout(() => {
-    showWindowSafely();
-  }, 500);
-
-  mainWindow.once('show', () => {
-    clearTimeout(fallbackShowTimer);
   });
 
   // Detectar crash del renderer
@@ -324,13 +313,6 @@ function createWindow() {
     return true;
   });
   session.defaultSession.setDevicePermissionHandler(() => true);
-
-  // Permitir CORS para peticiones multimedia externas (Mixkit / CDN / audio)
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const responseHeaders = { ...details.responseHeaders };
-    responseHeaders['access-control-allow-origin'] = ['*'];
-    callback({ responseHeaders });
-  });
 
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     bootLog(`[Main] did-fail-load: code=${errorCode} desc=${errorDescription} url=${validatedURL}`);
@@ -406,6 +388,9 @@ ipcMain.handle('get-feed-client-count', () => ({
 }));
 
 function startMediaServer() {
+  const express = require('express');
+  const https = require('https');
+  const { WebSocketServer } = require('ws');
   const appServer = express();
   const certs = getCertificates() || { key: '', cert: '' };
   const server = https.createServer(certs, appServer);
@@ -3158,11 +3143,11 @@ const nativeEngineHost = createNativeEngine({
   onSourceFrame: (indice, dataUrl) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('native-source-frame', { indice, dataUrl }); },
 });
 
-// v3.4.8: calentamiento de la enumeración de dispositivos — corre en
-// paralelo (vídeo+audio) UNA vez al crear el motor, sin bloquear el
-// arranque de la app, para que el primer Grabar/Transmitir no pague
-// los ~18 s de gst-device-monitor en secuencia de antes.
-nativeEngineHost.precalentar();
+// v3.4.8: calentamiento diferido 5 s tras arrancar para que no compita
+// con la inicialización gráfica ni bloquee el primer render.
+setTimeout(() => {
+  try { nativeEngineHost.precalentar(); } catch (e) {}
+}, 5000);
 
 // ----------------------------------------------------------------------------
 // COLISIÓN IPC del Hito 2 (verificada y resuelta aquí, sin tocar bridge.js):
