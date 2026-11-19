@@ -38,10 +38,31 @@ class Program
             return;
         }
 
+        // Si ya hay una ventana activa de PodcastStudio, darle foco y salir de inmediato
+        try
+        {
+            IntPtr existingHwnd = FindWindow(null, "PodcastStudio");
+            if (existingHwnd != IntPtr.Zero && IsWindowVisible(existingHwnd))
+            {
+                SetForegroundWindow(existingHwnd);
+                return;
+            }
+        }
+        catch {}
+
         // Mostrar Splash Screen nativo instantaneo con animacion
         SplashForm splash = new SplashForm(exeDir, electronExe);
         Application.Run(splash);
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    internal static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    internal static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 
 public class SplashForm : Form
@@ -100,36 +121,19 @@ public class SplashForm : Form
         this.Shown += (s, e) => StartElectronLaunch();
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool IsWindowVisible(IntPtr hWnd);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
-
     private void StartElectronLaunch()
     {
         _workerThread = new Thread(() =>
         {
             try
             {
-                // Limpiar procesos huérfanos previos de forma inmediata sin esperas bloqueantes (<10ms)
+                // Limpiar procesos huérfanos de ffmpeg o lanzadores duplicados
                 try
                 {
                     Process currentProc = Process.GetCurrentProcess();
                     foreach (Process p in Process.GetProcessesByName("PodcastStudio"))
                     {
                         if (p.Id != currentProc.Id) { try { p.Kill(); } catch {} }
-                    }
-                    foreach (Process p in Process.GetProcessesByName("electron"))
-                    {
-                        try { p.Kill(); } catch {}
-                    }
-                    foreach (Process p in Process.GetProcessesByName("ffmpeg"))
-                    {
-                        try { p.Kill(); } catch {}
                     }
                 }
                 catch {}
@@ -150,14 +154,44 @@ public class SplashForm : Form
 
                 UpdateStatus("Conectando interfaz gráfica...");
 
-                // Detección ultra-rápida de la ventana sincronizada con la señal de Electron
+                // Detección sincronizada: esperar hasta que la ventana de PodcastStudio esté visible
                 int waitedMs = 0;
-                while (waitedMs < 15000)
+                while (waitedMs < 25000)
                 {
-                    Thread.Sleep(25);
-                    waitedMs += 25;
+                    Thread.Sleep(30);
+                    waitedMs += 30;
 
-                    // 1. Detección inmediata por señal directa emitida por Electron
+                    // Verificar si electron.exe crasheó de forma prematura
+                    try
+                    {
+                        if (electronProc != null && electronProc.HasExited)
+                        {
+                            string logPath = Path.Combine(Path.GetTempPath(), "ps_boot.log");
+                            string errMsg = "El proceso principal de PodcastStudio se cerró inesperadamente (código: " + electronProc.ExitCode + ").";
+                            if (File.Exists(logPath))
+                            {
+                                try
+                                {
+                                    string[] lines = File.ReadAllLines(logPath);
+                                    int startIdx = Math.Max(0, lines.Length - 8);
+                                    errMsg += "\n\nÚltimos registros:\n" + string.Join("\n", lines, startIdx, lines.Length - startIdx);
+                                }
+                                catch {}
+                            }
+                            this.BeginInvoke(new Action(() =>
+                            {
+                                _isClosing = true;
+                                if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); }
+                                MessageBox.Show(errMsg, "PodcaStudio - Error de Inicio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                this.Close();
+                                Environment.Exit(1);
+                            }));
+                            return;
+                        }
+                    }
+                    catch {}
+
+                    // 1. Detección por señal directa emitida por Electron CUANDO LA VENTANA ESTÁ VISIBLE
                     if (File.Exists(signalFile))
                     {
                         try { File.Delete(signalFile); } catch {}
@@ -167,10 +201,10 @@ public class SplashForm : Form
                     // 2. Buscar por titulo en el administrador de ventanas de Windows
                     try
                     {
-                        IntPtr winHwnd = FindWindow(null, "PodcastStudio");
-                        if (winHwnd != IntPtr.Zero && IsWindowVisible(winHwnd))
+                        IntPtr winHwnd = Program.FindWindow(null, "PodcastStudio");
+                        if (winHwnd != IntPtr.Zero && Program.IsWindowVisible(winHwnd))
                         {
-                            try { SetForegroundWindow(winHwnd); } catch {}
+                            try { Program.SetForegroundWindow(winHwnd); } catch {}
                             break;
                         }
                     }
@@ -180,17 +214,22 @@ public class SplashForm : Form
                 // Asegurar que la ventana principal de PodcastStudio tenga foco
                 try
                 {
-                    IntPtr finalHwnd = FindWindow(null, "PodcastStudio");
-                    if (finalHwnd != IntPtr.Zero) SetForegroundWindow(finalHwnd);
+                    IntPtr finalHwnd = Program.FindWindow(null, "PodcastStudio");
+                    if (finalHwnd != IntPtr.Zero) Program.SetForegroundWindow(finalHwnd);
                 }
                 catch {}
 
-                // Cerrar splash de forma segura en el hilo de UI
+                // Breve pausa para asegurar renderizado en pantalla antes de cerrar el splash
+                Thread.Sleep(120);
+
+                // Cerrar splash y terminar el launcher de forma 100% limpia sin dejar procesos zombis
                 this.BeginInvoke(new Action(() =>
                 {
                     _isClosing = true;
-                    _animTimer.Stop();
+                    if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); }
                     this.Close();
+                    Application.Exit();
+                    Environment.Exit(0);
                 }));
             }
             catch (Exception ex)
@@ -204,6 +243,7 @@ public class SplashForm : Form
                         MessageBoxIcon.Warning
                     );
                     this.Close();
+                    Environment.Exit(1);
                 }));
             }
         });

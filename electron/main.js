@@ -1,23 +1,31 @@
 process.on('uncaughtException', (err) => {
+  try { require('fs').appendFileSync(require('path').join(require('os').tmpdir(), 'ps_boot.log'), `[${new Date().toISOString()}] uncaughtException: ${err?.stack || err}\n`); } catch (e) {}
   console.warn('[Electron Main Process UncaughtException]', err?.message || err);
 });
 process.on('unhandledRejection', (reason) => {
+  try { require('fs').appendFileSync(require('path').join(require('os').tmpdir(), 'ps_boot.log'), `[${new Date().toISOString()}] unhandledRejection: ${reason?.stack || reason}\n`); } catch (e) {}
   console.warn('[Electron Main Process UnhandledRejection]', reason);
 });
 
 const { app, BrowserWindow, Menu, ipcMain, session, shell, desktopCapturer, powerSaveBlocker } = require('electron');
-Menu.setApplicationMenu(null);
+if (Menu && typeof Menu.setApplicationMenu === 'function') {
+  try { Menu.setApplicationMenu(null); } catch (e) {}
+}
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const bootLogPath = path.join(os.tmpdir(), 'ps_boot.log');
+function bootLog(msg) {
+  try { fs.appendFileSync(bootLogPath, `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {}
+}
+bootLog(`=== BOOT START PID=${process.pid} ===`);
 const { spawn, exec, spawnSync } = require('child_process');
 const net = require('net');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegPath = require('ffmpeg-static');
 const express = require('express');
 const https = require('https');
-const selfsigned = require('selfsigned');
 const { WebSocketServer } = require('ws');
-const os = require('os');
 const readySignalPath = path.join(os.tmpdir(), 'podcaststudio_ready.signal');
 try { if (fs.existsSync(readySignalPath)) fs.unlinkSync(readySignalPath); } catch (e) {}
 const { setupNativeEngineIPC } = require('./media-engine/bridge');
@@ -168,6 +176,7 @@ function getCertificates() {
   } catch (e) {}
 
   try {
+    const selfsigned = require('selfsigned');
     const pems = selfsigned.generate([{ name: 'commonName', value: LOCAL_IP }], {
       days: 365, keySize: 1024,
       extensions: [
@@ -323,9 +332,21 @@ function createWindow() {
     callback({ responseHeaders });
   });
 
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    bootLog(`[Main] did-fail-load: code=${errorCode} desc=${errorDescription} url=${validatedURL}`);
+  });
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    bootLog(`[Main] render-process-gone: ${JSON.stringify(details)}`);
+    console.error('[Main] Renderer process gone:', details);
+  });
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    bootLog(`[Renderer Console lvl=${level}] ${message} (${sourceId}:${line})`);
+  });
+
   mainWindow.on('closed', () => {
+    bootLog('mainWindow closed event fired');
     mainWindow = null;
-    cleanupAndExit();
+    cleanupAndExit('mainWindow closed');
   });
 
   // Instrumento de diagnóstico de ventana: eventos de foco/visibilidad de
@@ -337,9 +358,16 @@ function createWindow() {
   });
 
   if (process.env.NODE_ENV === 'development') {
+    bootLog('Loading dev URL http://localhost:5173');
     mainWindow.loadURL('http://localhost:5173');
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    const indexPath = path.join(__dirname, '../dist/index.html');
+    bootLog(`Loading production file: ${indexPath}`);
+    mainWindow.loadFile(indexPath).then(() => {
+      bootLog('mainWindow.loadFile promise resolved successfully');
+    }).catch((err) => {
+      bootLog(`mainWindow.loadFile promise rejected: ${err?.message || err}`);
+    });
   }
 }
 
@@ -1448,9 +1476,11 @@ function startMediaServer() {
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
+  bootLog('Another instance is holding the lock. Calling app.quit().');
   app.quit();
 } else {
   app.on('second-instance', () => {
+    bootLog('second-instance event received');
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -1462,7 +1492,8 @@ if (!gotTheLock) {
   });
 
   let exitCleanupStarted = false;
-  const cleanupAndExit = () => {
+  const cleanupAndExit = (reason = 'unspecified') => {
+    bootLog(`cleanupAndExit called, reason: ${reason}, alreadyStarted: ${exitCleanupStarted}`);
     if (exitCleanupStarted) return;
     exitCleanupStarted = true;
     try {
@@ -1480,6 +1511,7 @@ if (!gotTheLock) {
       if (wss) wss.close();
     } catch (e) {}
     const finishExit = () => {
+      bootLog('finishExit executing');
       try {
         if (ffmpegStreamProcess) ffmpegStreamProcess.kill('SIGKILL');
         try { programCore?.shutdown(); } catch (e) {}
@@ -1490,11 +1522,6 @@ if (!gotTheLock) {
       try { app.exit(0); } catch (e) {}
       try { process.exit(0); } catch (e) {}
     };
-    // La grabación NO se mata con SIGKILL: un MP4 con +faststart solo queda
-    // válido si FFmpeg cierra el contenedor y mueve el moov al frente. Al
-    // núcleo se le pide el cierre del consumidor de grabación y se le dan
-    // hasta 8 s antes de salir (el parcial queda como .partial.mp4, igual
-    // que en un cierre forzado: nunca se renombra a máster al salir).
     try {
       if (programCore && programCore.getRecordingState()) {
         let exitDone = false;
@@ -1508,16 +1535,16 @@ if (!gotTheLock) {
   };
 
   app.on('window-all-closed', () => {
-    cleanupAndExit();
+    bootLog('app window-all-closed fired');
+    cleanupAndExit('window-all-closed');
   });
 
   app.on('before-quit', () => {
-    cleanupAndExit();
+    bootLog('app before-quit fired');
+    cleanupAndExit('before-quit');
   });
   app.whenReady().then(() => {
-    // v1.6.1: el powerSaveBlocker ya no se activa al arrancar la app; se
-    // adquiere al iniciar streaming o grabación (acquirePowerSaveBlocker).
-    try { fs.writeFileSync(readySignalPath, '1', 'utf8'); } catch (e) {}
+    bootLog('app.whenReady fired successfully');
     try {
       session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
         const responseHeaders = details.responseHeaders || {};
@@ -1527,8 +1554,8 @@ if (!gotTheLock) {
         callback({ responseHeaders });
       });
     } catch (e) {}
-    // Instrumento de diagnóstico de ventana: el log nace con la app.
     try { startVentanaDiag(); } catch (e) {}
+    bootLog('calling createWindow()');
     createWindow();
     setImmediate(() => {
       startMediaServer();
