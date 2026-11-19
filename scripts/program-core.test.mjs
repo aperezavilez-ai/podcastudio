@@ -294,7 +294,7 @@ test('integración v3 (b)+(c): grabación designada ANTES del flujo deriva un MP
   const scanner = new FlvGateScanner();
   scanner.push(sessionBytes);
   assert.equal(scanner.gatePassed(), true, 'el archivo de sesión supera la compuerta con FlvGateScanner');
-  assert.ok(['h264_mf', 'libx264'].includes(await session.getEncoder()), 'el codificador debe ser uno válido de la plataforma (h264_mf en Windows, libx264 en Linux)');
+  assert.ok(['h264_nvenc', 'h264_mf', 'libx264'].includes(await session.getEncoder()), 'el codificador debe ser uno válido de la plataforma (h264_nvenc/h264_mf en Windows, libx264 en Linux)');
   await core.shutdown();
   fs.rmSync(tmp, { recursive: true, force: true });
 });

@@ -394,8 +394,9 @@ function createProgramCore(deps) {
     const masterRate = fmtKbps(profile.masterBitrateBps);
     return {
       args: [
-        '-probesize', '8M',
-        '-analyzeduration', '2000000',
+        '-probesize', '1M',
+        '-analyzeduration', '500000',
+        '-flags', 'low_delay',
         '-fflags', '+discardcorrupt+nobuffer',
         '-f', 'webm', '-i', 'pipe:0',
         ...buildStreamEncoderArgs(encoderLabel, threads),

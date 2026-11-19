@@ -19,16 +19,28 @@
 //   a noteEncoderFailure() para que la sesión entera aprenda el que sí
 //   arrancó.
 
-const STREAM_ENCODER_PROBE_ORDER = ['h264_mf', 'libx264'];
+const STREAM_ENCODER_PROBE_ORDER = ['h264_nvenc', 'h264_mf', 'libx264'];
 
 function otherStreamEncoder(encoder) {
-  return encoder === 'h264_mf' ? 'libx264' : 'h264_mf';
+  if (encoder === 'h264_nvenc') return 'h264_mf';
+  if (encoder === 'h264_mf') return 'libx264';
+  return 'h264_nvenc';
 }
 
-// Argumentos de codificación por encoder, EXACTAMENTE los que usaba
-// buildStreamWorkerArgs en main.js: h264_mf recibe el bitrate directo y
-// libx264 la receta veryfast/zerolatency con el reparto de hilos.
+// Argumentos de codificación por encoder:
+// - h264_nvenc: codificación por GPU NVIDIA con ajuste de latencia ultrabaja
+// - h264_mf: codificación por hardware MediaFoundation (Intel/AMD/Windows)
+// - libx264: codificación por CPU (respaldo garantizado)
 function buildStreamEncoderArgs(encoder, threadsPerDestination) {
+  if (encoder === 'h264_nvenc') {
+    return [
+      '-c:v', 'h264_nvenc',
+      '-preset', 'p4',
+      '-tune', 'll',
+      '-b:v', '4500k',
+      '-pix_fmt', 'yuv420p',
+    ];
+  }
   if (encoder === 'h264_mf') {
     return ['-c:v', 'h264_mf', '-b:v', '4500k'];
   }
@@ -105,7 +117,7 @@ function createStreamEncoderSession({ spawnImpl, ffmpegPath, log, probeTimeoutMs
             // libx264 viene compilado en el FFmpeg empaquetado: es el
             // respaldo garantizado y no necesita sonda.
             cachedEncoder = 'libx264';
-            if (log) log('Sonda de codificador: h264_mf no respondió; la sesión usa libx264.');
+            if (log) log('Sonda de codificador: encoders por hardware no respondieron; la sesión usa libx264.');
             return cachedEncoder;
           }
           const ok = await probeEncoderOnce({ spawnImpl, ffmpegPath, encoder: candidate, timeoutMs: probeTimeoutMs });

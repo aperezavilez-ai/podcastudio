@@ -1819,8 +1819,8 @@ function pruneDeadAudioSources() {
 
 let isMixing = false;
 function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedMap = {}) {
-  // Permitir re-ejecución si pasaron más de 500ms desde la última llamada
-  if (isMixing && Date.now() - (window.__lastAudioMix || 0) < 500) {
+  // Permitir re-ejecución ágil si pasaron más de 50ms desde la última llamada
+  if (isMixing && Date.now() - (window.__lastAudioMix || 0) < 50) {
     return audioDestination?.stream?.getAudioTracks?.()?.[0] || null;
   }
   window.__lastAudioMix = Date.now();
@@ -1830,7 +1830,8 @@ function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedM
     pruneDeadAudioSources();
     if (!audioContext || !audioDestination) return null;
     const activePgm = currentState.activeCam || 1;
-    // Audio-follow-video is deliberately independent of the visual layout.
+    const routingMode = currentState.audioRoutingMode || 'fixed_master';
+    const lockedCam = Number(currentState.lockedAudioCam || 1);
     const layout = currentState.layoutMode || '1';
     const isMultiCamLayout = layout !== '1';
     const isProgramCamera = (camId) => {
@@ -1845,9 +1846,29 @@ function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedM
       return false;
     };
 
+    const isSlotMuted = (camId) => {
+      const id = Number(camId);
+      if (routingMode === 'fixed_master') {
+        // En modo micrófono dedicado/externo (podcast): el micrófono elegido
+        // permanece 100% activo al aire a menos que el usuario lo silencie expresamente.
+        // Las demás cámaras quedan silenciadas por defecto para evitar acople/vicio.
+        if (id === lockedCam) {
+          return Boolean(camMutedMap[id]);
+        }
+        return camMutedMap[id] !== undefined ? Boolean(camMutedMap[id]) : true;
+      }
+      if (routingMode === 'manual') {
+        // En modo manual libre: cada micrófono obedece exactamente su botón MUTE
+        // sin que la conmutación de cámaras interfiera en el audio.
+        return Boolean(camMutedMap[id]);
+      }
+      // Modo AFV (Audio Follows Video): solo suena la cámara que está al aire en Master
+      return Boolean(camMutedMap[id]) || !isProgramCamera(id);
+    };
+
     const masterAudioStream = (camStreamsMap && camStreamsMap[1]) || localStream;
-    const isMasterMuted = Boolean(camMutedMap[1]) || !isProgramCamera(1);
-    const isCam1Master = (activePgm === 1);
+    const isMasterMuted = isSlotMuted(1);
+    const isCam1Master = routingMode === 'fixed_master' ? (lockedCam === 1) : (activePgm === 1);
     if (masterAudioStream && masterAudioStream.getAudioTracks().length > 0) {
       const masterKey = 'cam_1';
       if (!isMasterMuted) {
@@ -1871,8 +1892,8 @@ function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedM
         const camId = Number(camIdStr);
         if (camId === 1) return;
         if (stream) processedStreams.add(stream);
-        const isCamMuted = Boolean(camMutedMap[camId]) || !isProgramCamera(camId);
-        const isCamMaster = (camId === activePgm);
+        const isCamMuted = isSlotMuted(camId);
+        const isCamMaster = routingMode === 'fixed_master' ? (camId === lockedCam) : (camId === activePgm);
         if (stream && stream.getAudioTracks().length > 0) {
           const key = `cam_${camId}`;
           if (!isCamMuted) {
@@ -1894,8 +1915,8 @@ function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedM
       remoteCams.forEach((rc) => {
         if (!rc.stream || processedStreams.has(rc.stream)) return;
         const rcCamId = rc.slot ? rc.slot + 1 : 2;
-        const isMuted = Boolean(camMutedMap[rcCamId]) || !isProgramCamera(rcCamId);
-        const isRcMaster = (rcCamId === activePgm);
+        const isMuted = isSlotMuted(rcCamId);
+        const isRcMaster = routingMode === 'fixed_master' ? (rcCamId === lockedCam) : (rcCamId === activePgm);
         if (rc.stream && rc.stream.getAudioTracks().length > 0) {
           const key = `remote_${rc.id || rcCamId}`;
           if (!isMuted) {
@@ -2328,19 +2349,21 @@ function createMasterMediaRecorder() {
   const hasAudioTrack = masterStream.getAudioTracks().length > 0;
   const preferredMimes = hasAudioTrack
     ? [
-        'video/webm;codecs=vp8,opus',
         'video/webm;codecs=h264,opus',
-        'video/webm;codecs=vp9,opus',
-        'video/webm',
+        'video/webm;codecs=h264',
         'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4'
+        'video/mp4',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9,opus',
+        'video/webm'
       ]
     : [
-        'video/webm;codecs=vp8',
         'video/webm;codecs=h264',
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+        'video/webm;codecs=vp8',
         'video/webm;codecs=vp9',
-        'video/webm',
-        'video/mp4'
+        'video/webm'
       ];
 
   // v3.4.10 (orden de Luis: corregir TODA la superficie de grabación
@@ -2430,7 +2453,7 @@ export function updateBroadcastState(updates) {
   ensureMasterCanvas();
   if (voiceUpdated) reapplyVoiceEffects();
   if (updates.voiceMonitor !== undefined) setVoiceMonitor(updates.voiceMonitor);
-  if (updates.localStream || updates.remoteCams || updates.camStreamsMap || updates.camMuted || updates.camSlots || updates.getCamStream || updates.activeCam !== undefined) {
+  if (updates.localStream || updates.remoteCams || updates.camStreamsMap || updates.camMuted || updates.camSlots || updates.getCamStream || updates.activeCam !== undefined || updates.audioRoutingMode !== undefined || updates.lockedAudioCam !== undefined) {
     syncVideoStreams();
     setupAudioMixing(
       currentState.localStream,

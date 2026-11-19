@@ -808,10 +808,70 @@ function PodcastStudioApp() {
   // El usuario puede activar la bocina manualmente con el botón de cada ranura si cuenta con audífonos.
   const [camSpeakerMuted, setCamSpeakerMuted] = useState({ 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true });
 
-  // AFV (Audio Follows Video): Solo el micrófono de la cámara activa al aire (PGM) está abierto.
-  // Todas las demás cámaras permanecen silenciadas en la línea de tiempo inferior para evitar
-  // retroalimentación ("vicios"), eco de sala y que el micrófono de la computadora se cuele en las tomas remotas.
+  // Modo de enrutamiento de audio:
+  // - 'fixed_master' (Por defecto - Podcast / Micrófono Externo): Un micrófono dedicado (CAM 1 / interfaz)
+  //   permanece siempre activo al aire sin importar los cambios de cámara del switcher.
+  // - 'afv' (Audio Follows Video): Modo clásico de TV, el micrófono sigue a la cámara en pantalla.
+  // - 'manual' (Mezclador Multicanal Libre): El usuario controla cada botón MUTE de forma independiente.
+  const [audioRoutingMode, setAudioRoutingMode] = useState(() => {
+    try {
+      return localStorage.getItem('podcastudio_audio_routing_mode') || 'fixed_master';
+    } catch {
+      return 'fixed_master';
+    }
+  });
+  const [lockedAudioCam, setLockedAudioCam] = useState(() => {
+    try {
+      return Number(localStorage.getItem('podcastudio_locked_audio_cam')) || 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  const handleSetAudioRoutingMode = (mode) => {
+    setAudioRoutingMode(mode);
+    try { localStorage.setItem('podcastudio_audio_routing_mode', mode); } catch {}
+    if (mode === 'fixed_master') {
+      const next = {};
+      const currentSlots = Array.isArray(camSlots) && camSlots.length > 0 ? camSlots : [1, 2, 3, 4];
+      currentSlots.forEach(id => {
+        next[id] = (id !== lockedAudioCam);
+      });
+      setCamMuted(next);
+      updateBroadcastState({ camMuted: next, audioRoutingMode: mode, lockedAudioCam });
+    } else if (mode === 'afv') {
+      const next = {};
+      const currentSlots = Array.isArray(camSlots) && camSlots.length > 0 ? camSlots : [1, 2, 3, 4];
+      currentSlots.forEach(id => {
+        next[id] = (id !== activeCam);
+      });
+      setCamMuted(next);
+      updateBroadcastState({ camMuted: next, audioRoutingMode: mode, lockedAudioCam });
+    } else {
+      updateBroadcastState({ audioRoutingMode: mode, lockedAudioCam });
+    }
+  };
+
+  const handleSetLockedAudioCam = (camId) => {
+    const num = Number(camId);
+    setLockedAudioCam(num);
+    try { localStorage.setItem('podcastudio_locked_audio_cam', String(num)); } catch {}
+    if (audioRoutingMode === 'fixed_master') {
+      const next = {};
+      const currentSlots = Array.isArray(camSlots) && camSlots.length > 0 ? camSlots : [1, 2, 3, 4];
+      currentSlots.forEach(id => {
+        next[id] = (id !== num);
+      });
+      setCamMuted(next);
+      updateBroadcastState({ camMuted: next, audioRoutingMode, lockedAudioCam: num });
+    } else {
+      updateBroadcastState({ audioRoutingMode, lockedAudioCam: num });
+    }
+  };
+
+  // AFV (Audio Follows Video): Solo conmuta automáticamente si audioRoutingMode === 'afv'
   useEffect(() => {
+    if (audioRoutingMode !== 'afv') return;
     setCamMuted(prev => {
       const next = { ...prev };
       const currentSlots = Array.isArray(camSlots) && camSlots.length > 0 ? camSlots : [1, 2, 3, 4];
@@ -830,7 +890,7 @@ function PodcastStudioApp() {
       });
       return next;
     });
-  }, [activeCam, layoutMode, pipCam, camSlots]);
+  }, [audioRoutingMode, activeCam, layoutMode, pipCam, camSlots]);
 
 
   // ZOOM DINÁMICO & ENCUADRE DE CÁMARA (PAN/DRAG) EN MONITOR MASTER
@@ -2727,15 +2787,19 @@ function PodcastStudioApp() {
     setPvwCam(nextPvwCam);
 
     setCamSlots(newSlots);
-    setCamMuted(prev => {
-      const next = { ...prev };
-      newSlots.forEach(slotId => { next[slotId] = (slotId !== nextActiveCam); });
-      return next;
-    });
+    if (audioRoutingMode === 'afv') {
+      setCamMuted(prev => {
+        const next = { ...prev };
+        newSlots.forEach(slotId => { next[slotId] = (slotId !== nextActiveCam); });
+        return next;
+      });
+    }
     updateBroadcastState({
       camSlots: newSlots,
       activeCam: nextActiveCam,
-      pvwCam: nextPvwCam
+      pvwCam: nextPvwCam,
+      audioRoutingMode,
+      lockedAudioCam,
     });
     if (!isElectronMaster) {
       dispatchRemoteCommand('REMOVE_CAM_SLOT', { camId: id });
@@ -2749,22 +2813,26 @@ function PodcastStudioApp() {
     setActiveCam(toPgm);
     setPvwCam(fromPgm);
     setTBarPosition(0);
-    setCamMuted(prev => {
-      const next = { ...prev };
-      camSlots.forEach(id => { next[id] = (id !== toPgm); });
-      return next;
-    });
+    if (audioRoutingMode === 'afv') {
+      setCamMuted(prev => {
+        const next = { ...prev };
+        camSlots.forEach(id => { next[id] = (id !== toPgm); });
+        return next;
+      });
+    }
     updateBroadcastState({
       activeCam: toPgm,
       pvwCam: fromPgm,
       transitionProgress: 0,
       transitionFromCam: null,
       transitionToCam: null,
+      audioRoutingMode,
+      lockedAudioCam,
     });
     if (!isElectronMaster) {
       dispatchRemoteCommand('TRIGGER_CUT');
     }
-  }, [activeCam, pvwCam, camSlots, isElectronMaster, dispatchRemoteCommand]);
+  }, [activeCam, pvwCam, camSlots, audioRoutingMode, lockedAudioCam, isElectronMaster, dispatchRemoteCommand]);
 
   // Transición suave AUTO (Disolvencia / Mix real en Master Canvas y grabación)
   const handleAutoTransition = useCallback(() => {
@@ -2788,6 +2856,8 @@ function PodcastStudioApp() {
         transitionProgress: progress,
         transitionFromCam: fromPgm,
         transitionToCam: toPgm,
+        audioRoutingMode,
+        lockedAudioCam,
       });
 
       if (progress < 1.0) {
@@ -2796,23 +2866,27 @@ function PodcastStudioApp() {
         setActiveCam(toPgm);
         setPvwCam(fromPgm);
         setTBarPosition(0);
-        setCamMuted(prev => {
-          const next = { ...prev };
-          camSlots.forEach(id => { next[id] = (id !== toPgm); });
-          return next;
-        });
+        if (audioRoutingMode === 'afv') {
+          setCamMuted(prev => {
+            const next = { ...prev };
+            camSlots.forEach(id => { next[id] = (id !== toPgm); });
+            return next;
+          });
+        }
         updateBroadcastState({
           activeCam: toPgm,
           pvwCam: fromPgm,
           transitionProgress: 0,
           transitionFromCam: null,
           transitionToCam: null,
+          audioRoutingMode,
+          lockedAudioCam,
         });
         setIsTransitioning(false);
       }
     };
     requestAnimationFrame(step);
-  }, [isTransitioning, transitionDuration, activeCam, pvwCam, camSlots, isElectronMaster, dispatchRemoteCommand]);
+  }, [isTransitioning, transitionDuration, activeCam, pvwCam, camSlots, audioRoutingMode, lockedAudioCam, isElectronMaster, dispatchRemoteCommand]);
 
   // Control manual palanca T-Bar con mezcla proporcional real en Master Canvas
   const handleTBarChange = useCallback((val) => {
@@ -2828,26 +2902,30 @@ function PodcastStudioApp() {
       setActiveCam(toPgm);
       setPvwCam(fromPgm);
       setTBarPosition(0);
-      setCamMuted(prev => {
-        const next = { ...prev };
-        camSlots.forEach(id => { next[id] = (id !== toPgm); });
-        return next;
-      });
+      if (audioRoutingMode === 'afv') {
+        setCamMuted(prev => {
+          const next = { ...prev };
+          camSlots.forEach(id => { next[id] = (id !== toPgm); });
+          return next;
+        });
+      }
       updateBroadcastState({
         activeCam: toPgm,
         pvwCam: fromPgm,
         transitionProgress: 0,
         transitionFromCam: null,
         transitionToCam: null,
+        audioRoutingMode,
+        lockedAudioCam,
       });
     } else {
       updateBroadcastState({
         transitionProgress: clamped,
-        transitionFromCam: activeCam,
-        transitionToCam: pvwCam,
+        audioRoutingMode,
+        lockedAudioCam,
       });
     }
-  }, [activeCam, pvwCam, camSlots, isElectronMaster, dispatchRemoteCommand]);
+  }, [activeCam, pvwCam, camSlots, audioRoutingMode, lockedAudioCam, isElectronMaster, dispatchRemoteCommand]);
   
   const getCamStream = (id) => { 
     const slotIdx = id - 1;
@@ -3118,7 +3196,9 @@ function PodcastStudioApp() {
   // Silenciar / Activar micrófono de cámara individual (para evitar eco con micrófonos externos)
   const toggleMuteCam = async (camId) => {
     const nextMuted = !Boolean(camMuted[camId]);
-    setCamMuted(prev => ({ ...prev, [camId]: nextMuted }));
+    const nextMap = { ...camMuted, [camId]: nextMuted };
+    setCamMuted(nextMap);
+    updateBroadcastState({ camMuted: nextMap, audioRoutingMode, lockedAudioCam });
     // AFV is applied by the master gain bus. Do not disable MediaStream tracks:
     // many UVC drivers cannot recover an input after it has been disabled.
     handleSaveSlotProfile(camId - 1, { audioMuted: nextMuted });
@@ -5987,22 +6067,25 @@ function PodcastStudioApp() {
 
   const handleSelectMasterCam = (rawCamId) => {
     const camId = Number(rawCamId);
-    const nextMuted = { ...camMuted };
-    camSlots.forEach(id => { nextMuted[id] = (id !== camId); });
+    let nextMuted = camMuted;
+    if (audioRoutingMode === 'afv') {
+      nextMuted = { ...camMuted };
+      camSlots.forEach(id => { nextMuted[id] = (id !== camId); });
+      setCamMuted(nextMuted);
+    }
     setActiveCam(camId);
     if (layoutMode === 'pip') {
       if (pipCam === camId) {
         const altPip = camSlots.find(id => id !== camId) || (camId === 1 ? 2 : 1);
         setPipCam(altPip);
-        updateBroadcastState({ activeCam: camId, pipCam: altPip, camMuted: nextMuted });
+        updateBroadcastState({ activeCam: camId, pipCam: altPip, camMuted: nextMuted, audioRoutingMode, lockedAudioCam });
       } else {
-        updateBroadcastState({ activeCam: camId, camMuted: nextMuted });
+        updateBroadcastState({ activeCam: camId, camMuted: nextMuted, audioRoutingMode, lockedAudioCam });
       }
     } else {
       setLayoutMode('1');
-      updateBroadcastState({ activeCam: camId, layoutMode: '1', camMuted: nextMuted });
+      updateBroadcastState({ activeCam: camId, layoutMode: '1', camMuted: nextMuted, audioRoutingMode, lockedAudioCam });
     }
-    setCamMuted(nextMuted);
     if (!isElectronMaster) {
       dispatchRemoteCommand('SET_ACTIVE_CAM', { camId });
     }
@@ -6019,11 +6102,14 @@ function PodcastStudioApp() {
     }
     if (activeCam === camId) {
       const altMaster = camSlots.find(id => id !== camId) || (camId === 1 ? 2 : 1);
-      const nextMuted = { ...camMuted };
-      camSlots.forEach(id => { nextMuted[id] = (id !== altMaster); });
+      let nextMuted = camMuted;
+      if (audioRoutingMode === 'afv') {
+        nextMuted = { ...camMuted };
+        camSlots.forEach(id => { nextMuted[id] = (id !== altMaster); });
+        setCamMuted(nextMuted);
+      }
       setActiveCam(altMaster);
-      setCamMuted(nextMuted);
-      updateBroadcastState({ activeCam: altMaster, camMuted: nextMuted });
+      updateBroadcastState({ activeCam: altMaster, camMuted: nextMuted, audioRoutingMode, lockedAudioCam });
     }
     setPipCam(camId);
     setLayoutMode('pip');
@@ -8167,6 +8253,146 @@ function PodcastStudioApp() {
                       onAddCustomTrack={handleAddCustomTrack}
                       onAddCustomSfx={handleAddCustomSfx}
                     />
+                  </div>
+                )}
+              </div>
+
+              {/* PANEL: ENRUTAMIENTO DE AUDIO & MICRÓFONOS */}
+              <div className="border border-[#222] rounded bg-[#161616] overflow-hidden">
+                <button onClick={() => togglePanel('audio_routing')} className="w-full p-2.5 flex justify-between items-center text-xs hover:bg-[#2a2a2a] transition-colors">
+                  <span className="flex items-center gap-2 font-bold text-white"><Mic size={15} className="text-cyan-400"/> Modo de Audio & Micrófonos</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`text-[9px] px-2 py-0.5 rounded font-bold ${
+                      audioRoutingMode === 'fixed_master'
+                        ? 'bg-cyan-950 text-cyan-300 border border-cyan-800/60'
+                        : audioRoutingMode === 'manual'
+                        ? 'bg-amber-950 text-amber-300 border border-amber-800/60'
+                        : 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
+                    }`}>
+                      {audioRoutingMode === 'fixed_master' ? `Mic Fijo (CAM ${lockedAudioCam})` : audioRoutingMode === 'manual' ? 'Mezclador Libre' : 'Sigue Cámara (AFV)'}
+                    </span>
+                    <ChevronDown size={14} className={`text-gray-400 transition-transform ${activePanel === 'audio_routing' ? 'rotate-180' : ''}`} />
+                  </div>
+                </button>
+                {activePanel === 'audio_routing' && (
+                  <div className="p-3 border-t border-[#222] bg-[#0f0f0f] space-y-3">
+                    <div className="text-[11px] text-gray-300 font-medium">
+                      Elige cómo se comportan los micrófonos al conmutar cámaras en el Switcher:
+                    </div>
+
+                    {/* OPCIÓN 1: MICRÓFONO FIJO / EXTERNO DEDICADO (MODO PODCAST) */}
+                    <div
+                      onClick={() => handleSetAudioRoutingMode('fixed_master')}
+                      className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                        audioRoutingMode === 'fixed_master'
+                          ? 'bg-cyan-950/40 border-cyan-500/80 shadow-md shadow-cyan-950/30'
+                          : 'bg-[#141414] border-[#2a2a2a] hover:bg-[#1a1a1a] hover:border-[#3a3a3a]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2 font-bold text-xs text-white">
+                          <Mic size={14} className="text-cyan-400" />
+                          <span>Micrófono Dedicado / Externo (Podcast)</span>
+                        </div>
+                        {audioRoutingMode === 'fixed_master' && (
+                          <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black bg-cyan-600 text-white">ACTIVO</span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-gray-400 leading-tight mb-2">
+                        El micrófono seleccionado permanece 100% activo al aire sin importar qué cámara se ponche en pantalla.
+                        Los demás micrófonos quedan silenciados para evitar eco o acople.
+                      </p>
+
+                      {/* Selector de cámara / ranura fija */}
+                      <div className="flex items-center gap-2 pt-1 border-t border-cyan-900/30" onClick={(e) => e.stopPropagation()}>
+                        <label className="text-[10px] font-bold text-gray-300 shrink-0">Micrófono Principal:</label>
+                        <select
+                          value={lockedAudioCam}
+                          onChange={(e) => handleSetLockedAudioCam(Number(e.target.value))}
+                          className="bg-[#1f1f1f] text-cyan-300 text-xs font-bold px-2 py-1 rounded border border-cyan-700/60 focus:outline-none focus:border-cyan-400 flex-1"
+                        >
+                          {(camSlots && camSlots.length > 0 ? camSlots : [1, 2, 3, 4]).map((cId) => (
+                            <option key={cId} value={cId}>
+                              CAM {cId} {cId === 1 ? '(Ranura Principal / Micro de Estudio)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* OPCIÓN 2: AUDIO SIGUE A CÁMARA (AFV AUTOMÁTICO) */}
+                    <div
+                      onClick={() => handleSetAudioRoutingMode('afv')}
+                      className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                        audioRoutingMode === 'afv'
+                          ? 'bg-emerald-950/40 border-emerald-500/80 shadow-md shadow-emerald-950/30'
+                          : 'bg-[#141414] border-[#2a2a2a] hover:bg-[#1a1a1a] hover:border-[#3a3a3a]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2 font-bold text-xs text-white">
+                          <Radio size={14} className="text-emerald-400" />
+                          <span>Audio Sigue a Cámara (AFV Televisión)</span>
+                        </div>
+                        {audioRoutingMode === 'afv' && (
+                          <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black bg-emerald-600 text-white">ACTIVO</span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-gray-400 leading-tight">
+                        Modo tradicional de TV: el micrófono cambia automáticamente a la cámara que esté en Master y silencia las demás.
+                      </p>
+                    </div>
+
+                    {/* OPCIÓN 3: MEZCLADOR MANUAL LIBRE */}
+                    <div
+                      onClick={() => handleSetAudioRoutingMode('manual')}
+                      className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                        audioRoutingMode === 'manual'
+                          ? 'bg-amber-950/40 border-amber-500/80 shadow-md shadow-amber-950/30'
+                          : 'bg-[#141414] border-[#2a2a2a] hover:bg-[#1a1a1a] hover:border-[#3a3a3a]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2 font-bold text-xs text-white">
+                          <Sliders size={14} className="text-amber-400" />
+                          <span>Mezclador Manual Libre (Múltiples Micros)</span>
+                        </div>
+                        {audioRoutingMode === 'manual' && (
+                          <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black bg-amber-600 text-white">ACTIVO</span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-gray-400 leading-tight">
+                        Tú controlas el botón MUTE de cada ranura individualmente (conductor + invitados abiertos simultáneamente). El switcher de video nunca toca tus micrófonos.
+                      </p>
+                    </div>
+
+                    {/* BOTONES RÁPIDOS MUTE ALL / UNMUTE ALL */}
+                    <div className="pt-2 border-t border-[#222] flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = {};
+                          camSlots.forEach(id => { next[id] = true; });
+                          setCamMuted(next);
+                          updateBroadcastState({ camMuted: next, audioRoutingMode, lockedAudioCam });
+                        }}
+                        className="flex-1 py-1 px-2 rounded bg-[#1e1e1e] hover:bg-red-950/60 text-red-300 text-[10px] font-bold border border-red-900/40 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <MicOff size={11} className="text-red-400" /> Silenciar Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = {};
+                          camSlots.forEach(id => { next[id] = false; });
+                          setCamMuted(next);
+                          updateBroadcastState({ camMuted: next, audioRoutingMode, lockedAudioCam });
+                        }}
+                        className="flex-1 py-1 px-2 rounded bg-[#1e1e1e] hover:bg-emerald-950/60 text-emerald-300 text-[10px] font-bold border border-emerald-900/40 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Mic size={11} className="text-emerald-400" /> Activar Todos
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
