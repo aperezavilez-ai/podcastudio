@@ -6814,7 +6814,13 @@ function PodcastStudioApp() {
               <span>🎮 Mando iPad</span>
             </button>
           </div>
-          <div className={`flex gap-1.5 sm:gap-2 items-center pr-1 sm:pr-2 ${window.api ? 'pr-[145px]' : ''}`} style={{ WebkitAppRegion: 'no-drag' }}>
+          <div 
+            className="flex gap-1.5 sm:gap-2 items-center" 
+            style={{ 
+              WebkitAppRegion: 'no-drag',
+              paddingRight: (isElectronMaster && !isRightPanelOpen) ? '145px' : undefined 
+            }}
+          >
              {/* INDICADOR DE GRABACIÓN MASTER A LA DERECHA */}
              {isRecording && (
                <button
@@ -6867,7 +6873,16 @@ function PodcastStudioApp() {
                  <span>TRANSMITIR EN VIVO</span>
                </button>
              )}
-             {!isRightPanelOpen && <button onClick={() => setIsRightPanelOpen(true)} className="ml-2 p-1.5 bg-[#222] rounded text-gray-400 hover:text-white cursor-pointer"><PanelRight size={16} /></button>}
+             {!isRightPanelOpen && (
+               <button 
+                 type="button"
+                 onClick={() => setIsRightPanelOpen(true)} 
+                 className="p-1.5 bg-[#1f242d] hover:bg-[#2a313d] text-orange-400 hover:text-orange-300 rounded transition-colors cursor-pointer flex items-center justify-center shrink-0 border border-[#333]"
+                 title="Mostrar panel lateral de estudio"
+               >
+                 <PanelRight size={15} />
+               </button>
+             )}
           </div>
         </div>
 
@@ -7567,7 +7582,10 @@ function PodcastStudioApp() {
       {/* RIGHT SIDEBAR */}
       {isRightPanelOpen && (
         <div className={`bg-[#111] border-l border-[#222] flex flex-col z-20 shrink-0 transition-all duration-300 ${isRightPanelCollapsed ? 'w-[50px]' : 'w-[290px] xl:w-[350px]'}`}>
-          <div className={`flex items-center justify-between px-3 py-2 border-b border-[#222] bg-[#0a0a0a] ${window.api ? 'pr-[140px]' : ''}`}>
+          <div 
+            className="flex items-center justify-between px-3 py-2 border-b border-[#222] bg-[#0a0a0a]"
+            style={{ paddingRight: isElectronMaster ? '145px' : undefined }}
+          >
             {!isRightPanelCollapsed && (
               <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
                 <PanelRight size={13} className="text-orange-500" /> Estudio Broadcast
