@@ -4723,8 +4723,8 @@ function PodcastStudioApp() {
     // fragmentos: son los que la rama !window.api de abajo acumula en
     // memoria para la descarga. Sin esto se descartaban todos y la
     // grabación web salía vacía.
-    if (programFlowRef.current.mode !== 'webm' && programFlowRef.current.mode !== 'web' && !selfTestFlowRef.current) return;
-    if ((isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || selfTestFlowRef.current) && window.api?.sendStreamChunk) {
+    const shouldSend = isStreamingRef.current || isStreamStartingRef.current || isRecordingRef.current || recordingStartPendingRef.current || isStartingRecording || selfTestFlowRef.current;
+    if (shouldSend && window.api?.sendStreamChunk) {
       window.api.sendStreamChunk(buffer);
     }
     // Acumular fragmentos en memoria para la previsualización inmediata en el modal y respaldo
@@ -4818,6 +4818,9 @@ function PodcastStudioApp() {
           // Modo web: si el motor ya estaba activo, su cabecera WebM es el
           // primer fragmento del arreglo de descarga.
           try { const h = getActiveInitHeader(); if (h) recordingChunksRef.current.push(h); } catch {}
+        } else {
+          // Modo Electron: si ya existe cabecera activa, enviarla al núcleo
+          try { const h = getActiveInitHeader(); if (h && window.api?.sendStreamChunk) window.api.sendStreamChunk(h); } catch {}
         }
         setRecordingTime(0);
         setIsRecordingPaused(false);
@@ -5017,15 +5020,6 @@ function PodcastStudioApp() {
         }
 
         let stopRes = null;
-        // v2.0.0: la grabación vive en el núcleo (proceso principal); no
-        // hay grabador en el renderer que vaciar ni entregas que esperar:
-        // stopRecording() del núcleo cierra el consumidor y finaliza el
-        // MP4 (y reporta él mismo si no recibió datos). Si no hay directo
-        // al aire, también se apaga el motor y el flujo.
-        if (!isStreamingRef.current) {
-          await stopBroadcastEngine();
-          stopProgramFlow();
-        }
         isRecordingRef.current = false;
         setIsRecording(false);
         setIsRecordingPaused(false);
@@ -5049,6 +5043,16 @@ function PodcastStudioApp() {
             recordingChunksRef.current = [];
             showToast('No se pudo finalizar la grabación: ' + (e.message || 'Error desconocido'), 'error', 6000);
             return;
+          } finally {
+            if (!isStreamingRef.current) {
+              await stopBroadcastEngine();
+              stopProgramFlow();
+            }
+          }
+        } else {
+          if (!isStreamingRef.current) {
+            await stopBroadcastEngine();
+            stopProgramFlow();
           }
         }
         // v1.7.0 (Raíz A): la miniatura se codifica AQUÍ — el MP4 ya
@@ -7563,7 +7567,7 @@ function PodcastStudioApp() {
       {/* RIGHT SIDEBAR */}
       {isRightPanelOpen && (
         <div className={`bg-[#111] border-l border-[#222] flex flex-col z-20 shrink-0 transition-all duration-300 ${isRightPanelCollapsed ? 'w-[50px]' : 'w-[290px] xl:w-[350px]'}`}>
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[#222] bg-[#0a0a0a]">
+          <div className={`flex items-center justify-between px-3 py-2 border-b border-[#222] bg-[#0a0a0a] ${window.api ? 'pr-[140px]' : ''}`}>
             {!isRightPanelCollapsed && (
               <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
                 <PanelRight size={13} className="text-orange-500" /> Estudio Broadcast
@@ -7572,19 +7576,11 @@ function PodcastStudioApp() {
             <div className={`flex items-center gap-1 ${isRightPanelCollapsed ? 'mx-auto flex-col' : 'ml-auto'}`}>
               <button 
                 type="button"
-                onClick={() => setIsRightPanelCollapsed(!isRightPanelCollapsed)} 
-                className="p-1.5 text-gray-400 hover:text-white hover:bg-[#222] rounded transition-colors cursor-pointer"
-                title={isRightPanelCollapsed ? "Expandir ancho del panel" : "Minimizar ancho del panel"}
-              >
-                {isRightPanelCollapsed ? <ChevronLeft size={14} /> : <PanelRight size={14} />}
-              </button>
-              <button 
-                type="button"
                 onClick={() => setIsRightPanelOpen(false)} 
-                className="p-1.5 text-gray-400 hover:text-orange-400 hover:bg-[#222] rounded transition-colors cursor-pointer flex items-center"
-                title="Ocultar panel derecho (Flecha)"
+                className="p-1.5 text-gray-400 hover:text-orange-400 hover:bg-[#222] rounded transition-colors cursor-pointer flex items-center justify-center"
+                title="Ocultar panel lateral derecho"
               >
-                <ChevronRight size={16} />
+                <PanelRight size={15} />
               </button>
             </div>
           </div>
@@ -9023,15 +9019,15 @@ function PodcastStudioApp() {
         </div>
       )}
 
-      {/* BOTÓN FLOTANTE LATERAL PARA MOSTRAR PANEL DERECHO CON FLECHA */}
+      {/* BOTÓN FLOTANTE LATERAL PARA MOSTRAR PANEL DERECHO CON ICONO DE HOJA */}
       {!isRightPanelOpen && (
         <button
           type="button"
           onClick={() => setIsRightPanelOpen(true)}
-          className="absolute right-0 top-1/2 -translate-y-1/2 z-40 bg-[#161a22]/95 hover:bg-orange-600 border-l border-y border-[#333] hover:border-orange-500 text-gray-300 hover:text-white py-6 px-1.5 rounded-l-md shadow-2xl flex items-center justify-center transition-all cursor-pointer group"
+          className="absolute right-0 top-1/2 -translate-y-1/2 z-40 bg-[#161a22]/95 hover:bg-orange-600 border-l border-y border-[#333] hover:border-orange-500 text-gray-300 hover:text-white py-5 px-1.5 rounded-l-md shadow-2xl flex items-center justify-center transition-all cursor-pointer group"
           title="Mostrar panel lateral de estudio"
         >
-          <ChevronLeft size={20} className="group-hover:-translate-x-0.5 transition-transform" />
+          <PanelRight size={18} className="group-hover:scale-110 transition-transform text-orange-400" />
         </button>
       )}
       </div>

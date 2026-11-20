@@ -2108,7 +2108,8 @@ ipcMain.handle('stop-recording', async () => {
     currentRecordingPath = null;
     return { success: false, path: recPath, error: 'FFmpeg no creó un archivo MP4 válido.' };
   }
-  if (bytesWritten === 0) {
+  const partialFileSize = partialExists ? (fs.statSync(partialInProgress).size || 0) : 0;
+  if (bytesWritten === 0 && partialFileSize === 0) {
     return { success: false, path: recPath, partial: true, partialPath: partialInProgress, error: 'No se recibieron datos de video para la grabación.' };
   }
 
@@ -3377,6 +3378,7 @@ ipcMain.on('program-audio-chunk', (event, chunkBuffer) => {
 // el «sin flujo del renderer» de la v3.0.0 hasta leer el código).
 ipcMain.on('program-flow-mode', (event, mode) => {
   appendStreamLog(`Núcleo v3: flujo de programa en modo ${mode || 'desconocido'} (anunciado por el renderer).`);
+  if (mode && programCore?.setProgramFlowMode) programCore.setProgramFlowMode(mode);
 });
 
 // Pausa de grabación del núcleo: el reparto deja de alimentar al

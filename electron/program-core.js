@@ -865,6 +865,7 @@ function createProgramCore(deps) {
   // materializar esos rangos en segmentos y derivar el MP4 file→file.
   async function attachRecording({ partialPath }) {
     if (recording) return { success: false, error: 'Ya hay una grabación en curso en el núcleo.' };
+    if (!mode) mode = 'webm';
     await ensureEncoder();
     recording = {
       name: 'grabación',
@@ -957,7 +958,19 @@ function createProgramCore(deps) {
         try { scanner.push(fs.readFileSync(range.file)); } catch (e) { reject(e); return; }
       }
       const kf = scanner.keyframes.find((k) => k.offset === range.startOffset) || scanner.keyframes.find((k) => k.offset >= range.startOffset);
-      if (!kf) { reject(new Error('El rango de grabación no empieza en un keyframe conocido.')); return; }
+      if (!kf) {
+        // Fallback: si el rango empieza en o cerca del inicio (<=13, cabecera FLV),
+        // o no hay keyframe explícito, copiamos directamente los bytes
+        const start = Math.min(range.startOffset, 0);
+        const end = Math.max(start + 1, range.endOffset - 1);
+        const out = fs.createWriteStream(segmentPath, { flags: 'w' });
+        out.on('error', reject);
+        const src = fs.createReadStream(range.file, { start, end });
+        src.on('error', reject);
+        src.on('end', () => out.end(() => resolve()));
+        src.pipe(out, { end: false });
+        return;
+      }
       const prefix = scanner.buildPrefix(kf.ts);
       const out = fs.createWriteStream(segmentPath, { flags: 'w' });
       out.on('error', reject);
@@ -1016,7 +1029,32 @@ function createProgramCore(deps) {
         }
       });
       proc.once('error', (err) => finish({ code: -1, error: err.message }));
-      proc.once('close', (code) => finish({ code: code ?? -1 }));
+      proc.once('close', (code) => {
+        if (code === 0) return finish({ code: 0 });
+        // Fallback: si -c copy falla (p.ej. por marcas de tiempo en el segmento),
+        // reintentamos transcodificando con ultrafast para salvar el MP4
+        log(`Grabación: derivación -c copy salió con código ${code}; intentando rescate con transcode...`);
+        try {
+          const transcodeArgs = [
+            ...inputArgs,
+            '-map', '0:v:0',
+            '-map', '0:a?',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22',
+            '-c:a', 'aac', '-b:a', '160k',
+            '-movflags', '+faststart',
+            '-y', partialPath,
+          ];
+          const transcodeProc = spawnImpl(ffmpegPath, transcodeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+          transcodeProc.stderr.on('data', (data) => {
+            const text = data.toString();
+            if (onRecordingStderr) onRecordingStderr(text);
+          });
+          transcodeProc.once('close', (tCode) => finish({ code: tCode ?? -1 }));
+          transcodeProc.once('error', (tErr) => finish({ code: -1, error: tErr.message }));
+        } catch (e) {
+          finish({ code: code ?? -1, error: e.message });
+        }
+      });
     });
   }
 
@@ -1027,8 +1065,11 @@ function createProgramCore(deps) {
     // Se cierra el rango abierto de `rec` explícitamente en su archivo.
     if (rec.openRange) {
       const writer = sessionWritersByFile.get(rec.openRange.file);
-      const end = writer ? writer.lastCompleteTagEnd() : rec.openRange.startOffset;
-      rec.openRange.endOffset = Math.max(rec.openRange.startOffset, end);
+      if (writer) {
+        try { await writer.flush(); } catch (e) {}
+        const end = writer.lastCompleteTagEnd() || writer.bytesWritten();
+        rec.openRange.endOffset = Math.max(rec.openRange.startOffset, end);
+      }
       rec.openRange = null;
     }
     rec.closed = true;
@@ -1038,7 +1079,28 @@ function createProgramCore(deps) {
       maybeStopEncoder();
       return result;
     };
-    const usableRanges = rec.ranges.filter((r) => (r.endOffset ?? 0) > r.startOffset);
+    let usableRanges = rec.ranges.filter((r) => (r.endOffset ?? 0) > r.startOffset);
+    if (!usableRanges.length) {
+      // Salvaguarda: si rec.ranges quedó vacío porque no hubo keyframe posterior a pendingSince,
+      // o endOffset <= startOffset, pero el archivo maestro tiene datos de la sesión:
+      const targetFile = rec.pendingForFile || sessionFilePath;
+      const writer = targetFile ? sessionWritersByFile.get(targetFile) : null;
+      if (writer && targetFile && fs.existsSync(targetFile)) {
+        try { await writer.flush(); } catch (e) {}
+        const bytes = writer.bytesWritten() || fs.statSync(targetFile).size;
+        if (bytes > 1024) {
+          const kfs = writer.scanner?.keyframes || [];
+          const startOffset = kfs.length > 0 ? kfs[0].offset : 0;
+          const endOffset = Math.max(startOffset + 1, writer.lastCompleteTagEnd() || bytes);
+          if (endOffset > startOffset) {
+            const salvageRange = { file: targetFile, startOffset, endOffset };
+            usableRanges = [salvageRange];
+            rec.ranges.push(salvageRange);
+            log(`Núcleo v3: salvaguarda de sesión aplicada: rango [${startOffset}..${endOffset}] (${bytes} bytes).`);
+          }
+        }
+      }
+    }
     if (!usableRanges.length) {
       return finish({ code: -1, error: rec.failure || 'La grabación no capturó ningún rango completo del archivo maestro.' });
     }
@@ -1241,9 +1303,15 @@ function createProgramCore(deps) {
 
   function writeWebm(buf) {
     if (!buf || buf.length === 0) return;
-    const isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     if (isEbml) {
       webmHeaderBuffer = Buffer.from(buf);
+    } else if (!webmHeaderBuffer) {
+      const idx = buf.indexOf(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+      if (idx >= 0) {
+        webmHeaderBuffer = Buffer.from(buf.subarray(idx));
+        isEbml = idx === 0;
+      }
     }
     if (mode === 'webcodecs') {
       log('Núcleo v2: cambio de modo webcodecs → webm; el grafo se reinicia.');
@@ -1251,13 +1319,14 @@ function createProgramCore(deps) {
       mode = 'webm';
     }
     if (!mode) {
-      if (!isEbml && !webmHeaderBuffer) return;
       mode = 'webm';
     }
     ensureEncoder().then((ok) => {
       if (ok && encoderProc) {
-        if (encoderProc._needsWebmHeader && webmHeaderBuffer && !isEbml) {
-          writeIntake(encoderProc, webmHeaderBuffer, 0);
+        if (encoderProc._needsWebmHeader) {
+          if (!isEbml && webmHeaderBuffer) {
+            writeIntake(encoderProc, webmHeaderBuffer, 0);
+          }
           encoderProc._needsWebmHeader = false;
         }
         writeIntake(encoderProc, buf, 0);
@@ -1308,10 +1377,21 @@ function createProgramCore(deps) {
     void closing;
   }
 
+  function setProgramFlowMode(nextMode) {
+    if (nextMode === 'webm' || nextMode === 'webcodecs') {
+      if (mode && mode !== nextMode) {
+        log(`Núcleo v2: cambio de modo ${mode} → ${nextMode}; el grafo se reinicia.`);
+        stopEncoder();
+      }
+      mode = nextMode;
+    }
+  }
+
   return {
     writeWebmChunk: writeWebm,
     writeVideoChunk,
     writeAudioChunk,
+    setProgramFlowMode,
     waitForFlow,
     setSessionActive,
     addDestination,
