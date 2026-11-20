@@ -1669,14 +1669,13 @@ function PodcastStudioApp() {
     setIsStartingRecording(true);
     // v3.3.1 (defecto 4): la parada previa va ANTES de detener nada:
     // si la cámara de programa no está disponible como fuente local,
-    // no se arranca ni se toca la sesión en curso.
+    // se deriva limpiamente a la cadena de grabación de estudio (p. ej. cámaras remotas / celular).
     const prep = prepararFuentesSesionNativa();
     if (prep.errorPrograma) {
       nativeRecordPendingRef.current = null;
       setIsStartingRecording(false);
-      setNativeNotice(prep.errorPrograma);
-      showToast(prep.errorPrograma, 'error', 9000);
-      return;
+      logger.log(`[Motor Nativo] La cámara de programa es remota/celular o no es fuente local GStreamer: derivando a la cadena de grabación de estudio.`);
+      return false;
     }
     avisarPiso1080SiAplica(prep);
     nativeBusyRef.current = true;
@@ -1701,32 +1700,23 @@ function PodcastStudioApp() {
       } catch (e) { res = { success: false, error: e?.message || String(e) }; }
       if (!res?.success) {
         if (subiendo) {
-          // La sesión anterior YA terminó (la detuvimos para el
-          // reinicio) y la combinada no arrancó: estado honesto — se
-          // apaga también la transmisión en la UI y se declara, sin
-          // restaurar estados falsos ni reintentar en silencio.
           nativeFlagsRef.current = { forRecord: false, forStream: false };
           nativeStreamUrlsRef.current = [];
           nativeStreamTargetsRef.current = [];
           isStreamingRef.current = false;
           setIsStreaming(false);
           setActiveLiveDestinations([]);
-          // v3.3.1 (defecto 4): si el motor se detuvo ANTES de arrancar
-          // (programa no disponible), el motivo queda en la banda.
           setNativeNotice(res?.code === 'PROGRAMA_NO_DISPONIBLE' ? res.error : '');
-          showToast(`La sesión combinada no arrancó: ${res?.error || 'error del motor nativo'}. La transmisión anterior terminó al intentar sumarle la grabación.`, 'error', 9000);
-          return;
+          showToast(`La sesión combinada no arrancó: ${res?.error || 'error del motor nativo'}.`, 'error', 9000);
+          return false;
         }
         setNativeNotice(res?.code === 'PROGRAMA_NO_DISPONIBLE' ? res.error : '');
         showToast(res?.error || 'El motor nativo no pudo iniciar la grabación.', 'error', 7000);
-        return;
+        return false;
       }
-      // v3.2.1: el OK de start() es solo el lanzamiento. isRecording se
-      // enciende en confirmarGrabacionNativa() cuando la fase real del
-      // motor lo confirme; si el motor muere al nacer, el arranque se
-      // declara fallido con su lastError (nada de grabación fingida).
       nativeFlagsRef.current = { ...nativeFlagsRef.current, forRecord: true };
       armarPendienteNativo('record', ['grabando', 'grabando-transmitiendo'], subiendo);
+      return true;
     } finally {
       nativeBusyRef.current = false;
       // v3.4.4: si el pendiente sigue siendo el de lanzamiento, el
@@ -1830,15 +1820,13 @@ function PodcastStudioApp() {
       conStream: conGrabacion, checkTimer: null, timeoutTimer: null, lanzando: true,
     };
     // v3.3.1 (defecto 4): parada previa ANTES de detener la grabación
-    // en curso: sin cámara de programa disponible no se arranca ni se
-    // sustituye, y la grabación en curso queda intacta.
+    // en curso: si la cámara de programa no está disponible como fuente local,
+    // se deriva limpiamente a la cadena de transmisión de estudio (p. ej. cámaras remotas / celular).
     const prep = prepararFuentesSesionNativa();
     if (prep.errorPrograma) {
       nativeStreamPendingRef.current = null;
-      setNativeStreamError(prep.errorPrograma);
-      setNativeNotice(prep.errorPrograma);
-      showToast(prep.errorPrograma, 'error', 9000);
-      return;
+      logger.log(`[Motor Nativo] La cámara de programa es remota/celular o no es fuente local GStreamer: derivando a la cadena de transmisión de estudio.`);
+      return false;
     }
     avisarPiso1080SiAplica(prep);
     nativeBusyRef.current = true;
@@ -1869,44 +1857,31 @@ function PodcastStudioApp() {
         });
       } catch (e) { res = { success: false, error: e?.message || String(e) }; }
       if (!res?.success) {
-        // Sin respaldo silencioso a mitad de clic: el error del motor se
-        // muestra EN el modal y el modal queda abierto.
         isStreamStartingRef.current = false;
         setIsStreamStarting(false);
         if (conGrabacion) {
-          // La grabación anterior YA terminó (la detuvimos para el
-          // reinicio) y la combinada no arrancó: estado honesto — se
-          // apaga también la grabación en la UI y se declara, sin
-          // restaurar estados falsos ni reintentar en silencio.
           nativeFlagsRef.current = { forRecord: false, forStream: false };
           isRecordingRef.current = false;
           setIsRecording(false);
           setRecordingTime(0);
           recordingStartTimeRef.current = null;
-          const msgCombinada = `La sesión combinada no arrancó: ${res?.error || 'error del motor nativo'}. La grabación anterior terminó al intentar sumarle la transmisión.`;
+          const msgCombinada = `La sesión combinada no arrancó: ${res?.error || 'error del motor nativo'}.`;
           setNativeStreamError(msgCombinada);
-          // v3.3.1 (defecto 4): negativa previa del motor → banda.
           setNativeNotice(res?.code === 'PROGRAMA_NO_DISPONIBLE' ? res.error : '');
           showToast(msgCombinada, 'error', 9000);
-          return;
+          return false;
         }
         setNativeStreamError(res?.error || 'El motor nativo no pudo iniciar la transmisión.');
         setNativeNotice(res?.code === 'PROGRAMA_NO_DISPONIBLE' ? res.error : '');
         showToast(res?.error || 'El motor nativo no pudo iniciar la transmisión.', 'error', 8000);
-        return;
+        return false;
       }
-      // v3.2.1: «AL AIRE» ya NO se enciende con el clic ni con el OK del
-      // lanzamiento: el arranque queda PENDIENTE (isStreamStarting sigue
-      // activo, el modal sigue abierto con el aviso de conexión) hasta
-      // que el efecto confirmador vea la fase real del motor sostenida.
-      // Si el motor muere al nacer — el fallo en vivo de la v3.2.0 — el
-      // arranque se declara fallido con su lastError y la app jamás
-      // muestra «AL AIRE» sin estar transmitiendo.
       nativeFlagsRef.current = { ...nativeFlagsRef.current, forStream: true };
       nativeStreamUrlsRef.current = urls;
       nativeStreamTargetsRef.current = targets;
       setNativeNotice('Conectando: esperando la confirmación del motor nativo…');
       armarPendienteNativo('stream', ['transmitiendo', 'grabando-transmitiendo']);
+      return true;
     } finally {
       nativeBusyRef.current = false;
       // v3.4.4: si el pendiente sigue siendo el de lanzamiento, el
@@ -4824,8 +4799,8 @@ function PodcastStudioApp() {
         return;
       }
       if (!isRecordingRef.current && nativeGstAvailable) {
-        await iniciarGrabacionNativa();
-        return;
+        const ok = await iniciarGrabacionNativa();
+        if (ok) return;
       }
       if (!isRecordingRef.current && nativeGstUnavailable) {
         showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
@@ -5224,8 +5199,8 @@ function PodcastStudioApp() {
       // buildStreamDestinations (servidor+clave una sola vez). Si el
       // motor no está, aviso visible y cadena anterior.
       if (isNativeEngineEnabled() && window.api && nativeGstAvailable) {
-        await iniciarTransmisionNativa(activeTargets);
-        return;
+        const ok = await iniciarTransmisionNativa(activeTargets);
+        if (ok) return;
       }
       if (window.api && nativeGstUnavailable) {
         showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
