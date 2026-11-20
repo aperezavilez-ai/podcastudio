@@ -161,7 +161,7 @@ function getLocalIP() {
 }
 const LOCAL_IP = getLocalIP();
 
-function getCertificates() {
+async function getCertificates() {
   try {
     const certCachePath = path.join(app.getPath('userData'), 'podcaststudio_cert.json');
     if (fs.existsSync(certCachePath)) {
@@ -174,7 +174,7 @@ function getCertificates() {
 
   try {
     const selfsigned = require('selfsigned');
-    const pems = selfsigned.generate([{ name: 'commonName', value: LOCAL_IP }], {
+    const pems = await selfsigned.generate([{ name: 'commonName', value: LOCAL_IP }], {
       days: 365, keySize: 1024,
       extensions: [
         { name: 'basicConstraints', cA: true },
@@ -288,6 +288,11 @@ function createWindow() {
     }
   };
 
+  mainWindow.once('ready-to-show', () => {
+    bootLog('mainWindow ready-to-show fired');
+    showWindowSafely();
+  });
+
   ipcMain.on('app-ui-ready', (event) => {
     bootLog('IPC app-ui-ready received from renderer');
     showWindowSafely();
@@ -295,9 +300,7 @@ function createWindow() {
 
   mainWindow.webContents.once('did-finish-load', () => {
     bootLog('did-finish-load fired');
-    setTimeout(() => {
-      showWindowSafely();
-    }, 80);
+    showWindowSafely();
     // Autoprueba automática del Motor PodcastStudio (v3.0.0): a los
     // 2,5 s de cargar la UI, solo si no hay streaming ni grabación en
     // curso. Un fallo de la autoprueba jamás debe romper el arranque.
@@ -310,13 +313,14 @@ function createWindow() {
     }, 2500);
   });
 
-  // Fallback de seguridad: asegurar que la ventana sea visible si se retrasa did-finish-load
+  // Fallback rápido de seguridad a los 1200ms: asegura que launcher.cs reciba
+  // la señal de listo sin demoras y que el usuario vea la ventana de inmediato.
   setTimeout(() => {
     if (!hasShownWindow) {
-      bootLog('Fallback timeout: forcing showWindowSafely()');
+      bootLog('1200ms safety timer: forcing showWindowSafely()');
       showWindowSafely();
     }
-  }, 3500);
+  }, 1200);
 
   // Detectar crash del renderer
   mainWindow.webContents.on('render-process-gone', (event, details) => {
@@ -435,12 +439,15 @@ ipcMain.handle('get-feed-client-count', () => ({
   remoteClients: remoteControlClients.size
 }));
 
-function startMediaServer() {
+async function startMediaServer() {
   const express = require('express');
   const https = require('https');
   const { WebSocketServer } = require('ws');
   const appServer = express();
-  const certs = getCertificates() || { key: '', cert: '' };
+  let certs = { key: '', cert: '' };
+  try {
+    certs = (await getCertificates()) || certs;
+  } catch (e) {}
   const server = https.createServer(certs, appServer);
   mediaServerHttps = server;
   

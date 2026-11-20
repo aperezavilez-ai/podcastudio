@@ -165,10 +165,14 @@ public class SplashForm : Form
                 // Detección sincronizada: esperar hasta que la ventana de PodcastStudio esté visible
                 int waitedMs = 0;
                 bool readyDetected = false;
-                while (waitedMs < 25000)
+                while (waitedMs < 60000)
                 {
                     Thread.Sleep(30);
                     waitedMs += 30;
+
+                    if (waitedMs == 3000) UpdateStatus("Iniciando componentes del estudio...");
+                    else if (waitedMs == 6000) UpdateStatus("Preparando interfaz de broadcast...");
+                    else if (waitedMs == 10000) UpdateStatus("Cargando motor de video...");
 
                     // Verificar si electron.exe crasheó de forma prematura
                     try
