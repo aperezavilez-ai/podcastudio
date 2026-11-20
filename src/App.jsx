@@ -418,6 +418,7 @@ function PodcastStudioApp() {
   // del usuario en 854×480 en cada arranque).
   useEffect(() => {
     try { localStorage.removeItem('podcastudio_capture_profiles'); } catch (e) {}
+    try { window.api?.signalReady?.(); } catch (e) {}
   }, []);
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
@@ -6712,7 +6713,7 @@ function PodcastStudioApp() {
     >
       
       {/* ÁREA DE TRABAJO PRINCIPAL */}
-      <div className="flex-1 flex min-h-0 flex-row overflow-hidden">
+      <div className="flex-1 flex min-h-0 flex-row overflow-hidden relative">
         <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
         
         {/* TOP BAR */}
@@ -6809,7 +6810,7 @@ function PodcastStudioApp() {
               <span>🎮 Mando iPad</span>
             </button>
           </div>
-          <div className="flex gap-1.5 sm:gap-2 items-center pr-1 sm:pr-2" style={{ WebkitAppRegion: 'no-drag' }}>
+          <div className={`flex gap-1.5 sm:gap-2 items-center pr-1 sm:pr-2 ${window.api ? 'pr-[145px]' : ''}`} style={{ WebkitAppRegion: 'no-drag' }}>
              {/* INDICADOR DE GRABACIÓN MASTER A LA DERECHA */}
              {isRecording && (
                <button
@@ -7563,10 +7564,28 @@ function PodcastStudioApp() {
       {isRightPanelOpen && (
         <div className={`bg-[#111] border-l border-[#222] flex flex-col z-20 shrink-0 transition-all duration-300 ${isRightPanelCollapsed ? 'w-[50px]' : 'w-[290px] xl:w-[350px]'}`}>
           <div className="flex items-center justify-between px-3 py-2 border-b border-[#222] bg-[#0a0a0a]">
-            {!isRightPanelCollapsed && <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Estudio Broadcast</span>}
+            {!isRightPanelCollapsed && (
+              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
+                <PanelRight size={13} className="text-orange-500" /> Estudio Broadcast
+              </span>
+            )}
             <div className={`flex items-center gap-1 ${isRightPanelCollapsed ? 'mx-auto flex-col' : 'ml-auto'}`}>
-              <button onClick={() => setIsRightPanelCollapsed(!isRightPanelCollapsed)} className="p-1.5 text-gray-500 hover:text-white hover:bg-[#222] rounded">{isRightPanelCollapsed ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}</button>
-              <button onClick={() => setIsRightPanelOpen(false)} className="p-1.5 text-gray-500 hover:text-red-500 hover:bg-[#222] rounded"><X size={14} /></button>
+              <button 
+                type="button"
+                onClick={() => setIsRightPanelCollapsed(!isRightPanelCollapsed)} 
+                className="p-1.5 text-gray-400 hover:text-white hover:bg-[#222] rounded transition-colors cursor-pointer"
+                title={isRightPanelCollapsed ? "Expandir ancho del panel" : "Minimizar ancho del panel"}
+              >
+                {isRightPanelCollapsed ? <ChevronLeft size={14} /> : <PanelRight size={14} />}
+              </button>
+              <button 
+                type="button"
+                onClick={() => setIsRightPanelOpen(false)} 
+                className="p-1.5 text-gray-400 hover:text-orange-400 hover:bg-[#222] rounded transition-colors cursor-pointer flex items-center"
+                title="Ocultar panel derecho (Flecha)"
+              >
+                <ChevronRight size={16} />
+              </button>
             </div>
           </div>
 
@@ -9002,6 +9021,18 @@ function PodcastStudioApp() {
             </div>
           )}
         </div>
+      )}
+
+      {/* BOTÓN FLOTANTE LATERAL PARA MOSTRAR PANEL DERECHO CON FLECHA */}
+      {!isRightPanelOpen && (
+        <button
+          type="button"
+          onClick={() => setIsRightPanelOpen(true)}
+          className="absolute right-0 top-1/2 -translate-y-1/2 z-40 bg-[#161a22]/95 hover:bg-orange-600 border-l border-y border-[#333] hover:border-orange-500 text-gray-300 hover:text-white py-6 px-1.5 rounded-l-md shadow-2xl flex items-center justify-center transition-all cursor-pointer group"
+          title="Mostrar panel lateral de estudio"
+        >
+          <ChevronLeft size={20} className="group-hover:-translate-x-0.5 transition-transform" />
+        </button>
       )}
       </div>
 

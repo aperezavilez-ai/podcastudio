@@ -193,6 +193,49 @@ function getCertificates() {
   }
 }
 
+let exitCleanupStarted = false;
+function cleanupAndExit(reason = 'unspecified') {
+  bootLog(`cleanupAndExit called, reason: ${reason}, alreadyStarted: ${exitCleanupStarted}`);
+  if (exitCleanupStarted) return;
+  exitCleanupStarted = true;
+  try {
+    if (typeof mobileClients !== 'undefined') {
+      mobileClients.forEach(c => { try { c.terminate(); } catch (e) {} });
+      mobileClients.clear();
+    }
+    if (typeof programFeedClients !== 'undefined') programFeedClients.clear();
+    if (typeof remoteControlClients !== 'undefined') remoteControlClients.clear();
+  } catch (e) {}
+  try {
+    if (mediaServerHttps) mediaServerHttps.close();
+    if (mediaServerHttp) mediaServerHttp.close();
+    if (httpWsServer) httpWsServer.close();
+    if (wss) wss.close();
+  } catch (e) {}
+  const finishExit = () => {
+    bootLog('finishExit executing');
+    try {
+      if (ffmpegStreamProcess) ffmpegStreamProcess.kill('SIGKILL');
+      try { programCore?.shutdown(); } catch (e) {}
+      if (typeof ffmpegIsoProcesses !== 'undefined' && ffmpegIsoProcesses.size > 0) {
+        ffmpegIsoProcesses.forEach(entry => { try { entry.proc?.kill('SIGKILL'); } catch (e) {} });
+      }
+    } catch (e) {}
+    try { app.exit(0); } catch (e) {}
+    try { process.exit(0); } catch (e) {}
+  };
+  try {
+    if (programCore && programCore.getRecordingState()) {
+      let exitDone = false;
+      const goExit = () => { if (exitDone) return; exitDone = true; finishExit(); };
+      programCore.stopRecording().then(goExit).catch(goExit);
+      setTimeout(goExit, 8000);
+      return;
+    }
+  } catch (e) {}
+  finishExit();
+}
+
 function createWindow() {
   let iconPath = path.join(__dirname, '../icon.ico');
   if (!fs.existsSync(iconPath)) {
@@ -205,7 +248,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500, height: 900, title: "PodcastStudio",
     icon: iconPath,
-    show: true,
+    show: false,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
@@ -223,15 +266,6 @@ function createWindow() {
     backgroundColor: '#0a0a0a',
   });
 
-  mainWindow.maximize();
-  mainWindow.show();
-  mainWindow.focus();
-
-  // Señalizar al launcher que la ventana ya está en pantalla y visible
-  try {
-    fs.writeFileSync(readySignalPath, '1', 'utf8');
-  } catch (e) {}
-
   mainWindow.setMenu(null);
   if (mainWindow.removeMenu) mainWindow.removeMenu();
 
@@ -239,12 +273,14 @@ function createWindow() {
     try { mainWindow.setIcon(iconPath); } catch (e) {}
   }
 
+  let hasShownWindow = false;
   const showWindowSafely = () => {
+    if (hasShownWindow) return;
+    hasShownWindow = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (!mainWindow.isVisible()) {
-        mainWindow.maximize();
-        mainWindow.show();
-      }
+      bootLog('showWindowSafely: displaying and focusing mainWindow');
+      mainWindow.maximize();
+      mainWindow.show();
       mainWindow.focus();
       try {
         fs.writeFileSync(readySignalPath, '1', 'utf8');
@@ -253,11 +289,15 @@ function createWindow() {
   };
 
   ipcMain.on('app-ui-ready', (event) => {
+    bootLog('IPC app-ui-ready received from renderer');
     showWindowSafely();
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
-    showWindowSafely();
+    bootLog('did-finish-load fired');
+    setTimeout(() => {
+      showWindowSafely();
+    }, 80);
     // Autoprueba automática del Motor PodcastStudio (v3.0.0): a los
     // 2,5 s de cargar la UI, solo si no hay streaming ni grabación en
     // curso. Un fallo de la autoprueba jamás debe romper el arranque.
@@ -269,6 +309,14 @@ function createWindow() {
       } catch (e) {}
     }, 2500);
   });
+
+  // Fallback de seguridad: asegurar que la ventana sea visible si se retrasa did-finish-load
+  setTimeout(() => {
+    if (!hasShownWindow) {
+      bootLog('Fallback timeout: forcing showWindowSafely()');
+      showWindowSafely();
+    }
+  }, 3500);
 
   // Detectar crash del renderer
   mainWindow.webContents.on('render-process-gone', (event, details) => {
@@ -1475,49 +1523,6 @@ if (!gotTheLock) {
       createWindow();
     }
   });
-
-  let exitCleanupStarted = false;
-  const cleanupAndExit = (reason = 'unspecified') => {
-    bootLog(`cleanupAndExit called, reason: ${reason}, alreadyStarted: ${exitCleanupStarted}`);
-    if (exitCleanupStarted) return;
-    exitCleanupStarted = true;
-    try {
-      if (typeof mobileClients !== 'undefined') {
-        mobileClients.forEach(c => { try { c.terminate(); } catch (e) {} });
-        mobileClients.clear();
-      }
-      if (typeof programFeedClients !== 'undefined') programFeedClients.clear();
-      if (typeof remoteControlClients !== 'undefined') remoteControlClients.clear();
-    } catch (e) {}
-    try {
-      if (mediaServerHttps) mediaServerHttps.close();
-      if (mediaServerHttp) mediaServerHttp.close();
-      if (httpWsServer) httpWsServer.close();
-      if (wss) wss.close();
-    } catch (e) {}
-    const finishExit = () => {
-      bootLog('finishExit executing');
-      try {
-        if (ffmpegStreamProcess) ffmpegStreamProcess.kill('SIGKILL');
-        try { programCore?.shutdown(); } catch (e) {}
-        if (typeof ffmpegIsoProcesses !== 'undefined' && ffmpegIsoProcesses.size > 0) {
-          ffmpegIsoProcesses.forEach(entry => { try { entry.proc?.kill('SIGKILL'); } catch (e) {} });
-        }
-      } catch (e) {}
-      try { app.exit(0); } catch (e) {}
-      try { process.exit(0); } catch (e) {}
-    };
-    try {
-      if (programCore && programCore.getRecordingState()) {
-        let exitDone = false;
-        const goExit = () => { if (exitDone) return; exitDone = true; finishExit(); };
-        programCore.stopRecording().then(goExit).catch(goExit);
-        setTimeout(goExit, 8000);
-        return;
-      }
-    } catch (e) {}
-    finishExit();
-  };
 
   app.on('window-all-closed', () => {
     bootLog('app window-all-closed fired');
