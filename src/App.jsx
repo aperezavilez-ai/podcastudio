@@ -460,8 +460,12 @@ function PodcastStudioApp() {
 
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(true);
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
-  const [activePanel, setActivePanel] = useState('');
-  const togglePanel = (panel) => setActivePanel(activePanel === panel ? '' : panel);
+  const togglePanel = (panel) => {
+    if (panel === 'audio_routing' && typeof refreshAudioInputDevices === 'function') {
+      refreshAudioInputDevices();
+    }
+    setActivePanel(activePanel === panel ? '' : panel);
+  };
   const [voiceEffect, setVoiceEffect] = useState('normal');
   const [voiceTarget, setVoiceTarget] = useState('all'); // 'all' | 'master'
   const [voiceMonitorActive, setVoiceMonitorActive] = useState(false);
@@ -3538,20 +3542,55 @@ function PodcastStudioApp() {
     const meta = cameraMetaRef.current[slot] || {};
     const videoDeviceId = meta.deviceId;
     persistAudioChoice(videoDeviceId, choice);
+    try {
+      if (choice && choice !== 'none' && choice !== 'camera') {
+        localStorage.setItem('podcastudio_external_mic_device', choice);
+      }
+    } catch {}
     setSlotAudioChoices(prev => ({ ...prev, [slot]: choice }));
-    const stream = slotStreamsRef.current[slot] || (slot === 0 ? localStreamRef.current : null);
-    if (!stream) return;
+    let stream = slotStreamsRef.current[slot] || (slot === 0 ? localStreamRef.current : null);
+
+    if (choice === 'none') {
+      if (stream) {
+        stream.getAudioTracks().slice().forEach(t => {
+          try { t.stop(); } catch {}
+          try { stream.removeTrack(t); } catch {}
+        });
+      }
+      cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId: null, audioSourceBlocked: true };
+      setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: null, audioSourceBlocked: true } }));
+      return;
+    }
+
+    if (!stream) {
+      try {
+        const audioConstraints = choice === 'camera'
+          ? { audio: true, video: false }
+          : { audio: { deviceId: { exact: choice }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+        const audioStream = await getUserMediaWithTimeout(audioConstraints, 3500);
+        if (audioStream) {
+          slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: audioStream };
+          cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId: choice, audioSourceBlocked: false };
+          setSlotStreams(prev => ({ ...prev, [slot]: audioStream }));
+          setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: choice, audioSourceBlocked: false } }));
+          if (slot === 0) {
+            setLocalStream(audioStream);
+            localStreamRef.current = audioStream;
+          }
+        }
+      } catch (err) {
+        logger.warn('[USB audio] Error adquiriendo micrófono:', err);
+      }
+      return;
+    }
+
     if (meta.type === 'usb' || slot === 0) {
       stream.getAudioTracks().slice().forEach(t => {
         try { t.stop(); } catch {}
         try { stream.removeTrack(t); } catch {}
       });
     }
-    if (choice === 'none') {
-      cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId: null, audioSourceBlocked: true };
-      setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: null, audioSourceBlocked: true } }));
-      return;
-    }
+
     const audioDeviceId = await attachCameraAudio(stream, videoDeviceId, { audioSourceDeviceId: choice === 'camera' ? null : choice });
     cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId, audioSourceBlocked: false };
     setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId, audioSourceBlocked: false } }));
@@ -8303,6 +8342,89 @@ function PodcastStudioApp() {
                 </button>
                 {activePanel === 'audio_routing' && (
                   <div className="p-3 border-t border-[#222] bg-[#0f0f0f] space-y-3">
+                    {/* TARJETA DESTACADA: ACTIVAR MICRÓFONO EXTERNO */}
+                    <div className="p-3 rounded-lg bg-[#11141a] border-2 border-cyan-500/70 shadow-lg shadow-cyan-950/40 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="p-1.5 rounded-md bg-cyan-500/20 text-cyan-400">
+                            <Mic size={16} />
+                          </div>
+                          <div>
+                            <div className="text-xs font-black text-white flex items-center gap-1.5">
+                              ACTIVAR MICRÓFONO EXTERNO
+                              <span className="text-[8.5px] px-1.5 py-0.2 bg-cyan-950 text-cyan-300 border border-cyan-500/60 rounded uppercase font-black tracking-wide">
+                                Windows Audio
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-gray-400">Micrófono físico conectado por USB o interfaz de audio</div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            refreshAudioInputDevices();
+                            showToast('Dispositivos de audio actualizados', 'info', 2000);
+                          }}
+                          className="px-2 py-1 rounded bg-[#1c202a] hover:bg-[#252b38] text-gray-200 hover:text-cyan-400 border border-[#333c4d] transition-all cursor-pointer flex items-center gap-1 text-[10px] font-bold"
+                          title="Detectar nuevos micrófonos USB conectados a la PC"
+                        >
+                          <RefreshCw size={11} />
+                          <span>Detectar</span>
+                        </button>
+                      </div>
+
+                      {/* SELECTOR DESPLEGABLE CON TODOS LOS MICRÓFONOS DETECTADOS */}
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-gray-300 flex items-center justify-between">
+                          <span>Dispositivo de Entrada de Audio:</span>
+                          <span className="text-[9px] text-cyan-400 font-mono">
+                            {audioInputDevices.length} detectado{audioInputDevices.length === 1 ? '' : 's'}
+                          </span>
+                        </label>
+                        <select
+                          value={cameraMeta[lockedAudioCam - 1]?.audioDeviceId || slotAudioChoices[lockedAudioCam - 1] || 'camera'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            handleAudioSourceChange(lockedAudioCam - 1, val);
+                            const dev = audioInputDevices.find(d => d.deviceId === val);
+                            showToast(`Micrófono asignado a CAM ${lockedAudioCam}: ${dev?.label || (val === 'camera' ? 'Micrófono de la cámara' : 'Silenciado')}`, 'success', 3500);
+                          }}
+                          className="w-full bg-[#0a0c10] text-cyan-200 text-xs font-bold px-2.5 py-2 rounded-md border border-cyan-500/80 focus:outline-none focus:border-cyan-300 cursor-pointer shadow-inner"
+                        >
+                          <option value="camera">🎤 Micrófono emparejado de la cámara (CAM {lockedAudioCam})</option>
+                          {audioInputDevices.map(d => (
+                            <option key={d.deviceId} value={d.deviceId}>
+                              🎙️ {d.label || `Micrófono externo (${d.deviceId.slice(0, 10)}...)`}
+                            </option>
+                          ))}
+                          <option value="none">🔇 Sin audio — silenciado</option>
+                        </select>
+                      </div>
+
+                      {/* VÚMETRO EN VIVO DEL MICRÓFONO EXTERNO SELECCIONADO */}
+                      <div className="flex items-center gap-2 pt-1.5 border-t border-cyan-900/30">
+                        <span className="text-[10px] font-bold text-gray-300 shrink-0 flex items-center gap-1">
+                          <Volume2 size={12} className="text-cyan-400" /> Nivel de voz en vivo:
+                        </span>
+                        <div className="flex-1 h-2.5 bg-[#08090c] rounded-full overflow-hidden border border-[#232733] flex items-center p-0.5">
+                          <div 
+                            className={`h-full rounded-full transition-all duration-75 ${
+                              (camAudioLevels[lockedAudioCam]?.level || 0) > 70
+                                ? 'bg-red-500 shadow-sm shadow-red-500/60'
+                                : (camAudioLevels[lockedAudioCam]?.level || 0) > 30
+                                ? 'bg-amber-400 shadow-sm shadow-amber-400/60'
+                                : 'bg-emerald-400 shadow-sm shadow-emerald-400/60'
+                            }`}
+                            style={{ width: `${Math.max(5, Math.min(100, camAudioLevels[lockedAudioCam]?.level || 0))}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-mono text-cyan-300 w-9 text-right font-black">
+                          {Math.round(camAudioLevels[lockedAudioCam]?.level || 0)}%
+                        </span>
+                      </div>
+                    </div>
+
                     <div className="text-[11px] text-gray-300 font-medium">
                       Elige cómo se comportan los micrófonos al conmutar cámaras en el Switcher:
                     </div>
@@ -9612,6 +9734,9 @@ function PodcastStudioApp() {
         onPromoteToMaster={(slotIdx) => {
           setActiveCam(slotIdx + 1);
         }}
+        audioDevices={audioInputDevices}
+        onAudioSourceChange={handleAudioSourceChange}
+        slotAudioChoices={slotAudioChoices}
       />
 
       {/* MODAL QR PARA CELULAR */}

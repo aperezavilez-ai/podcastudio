@@ -216,6 +216,9 @@ export default function CameraCalibratorModal({
   masterCameraSlot = 0,
   onSaveSlotProfile,
   onPromoteToMaster,
+  audioDevices = [],
+  onAudioSourceChange,
+  slotAudioChoices = {},
 }) {
   const [selectedSlot, setSelectedSlot] = useState(initialSlot)
 
@@ -1177,6 +1180,44 @@ export default function CameraCalibratorModal({
               </div>
 
               <div className={styles.audioBlock}>
+                {/* SELECTOR DE MICRÓFONO EN EL CALIBRADOR */}
+                {audioDevices && audioDevices.length > 0 && typeof onAudioSourceChange === 'function' && (
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <span style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8' }}>
+                        Micrófono para CAM {selectedSlot + 1}:
+                      </span>
+                      <span style={{ fontSize: 9, color: '#38bdf8', fontFamily: 'monospace' }}>
+                        {audioDevices.length} disp.
+                      </span>
+                    </div>
+                    <select
+                      value={safeCameraMeta[selectedSlot]?.audioDeviceId || slotAudioChoices[selectedSlot] || 'camera'}
+                      onChange={(e) => onAudioSourceChange(selectedSlot, e.target.value)}
+                      style={{
+                        width: '100%',
+                        background: '#0a0f1d',
+                        color: '#38bdf8',
+                        border: '1px solid #334155',
+                        borderRadius: 6,
+                        padding: '6px 8px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        outline: 'none',
+                      }}
+                    >
+                      <option value="camera">🎤 Micrófono emparejado de la cámara</option>
+                      {audioDevices.map(d => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          🎙️ {d.label || `Micrófono externo (${d.deviceId.slice(0, 8)}...)`}
+                        </option>
+                      ))}
+                      <option value="none">🔇 Sin audio — silenciado</option>
+                    </select>
+                  </div>
+                )}
+
                 {/* VU METER */}
                 <div className={styles.vuMeterTrack}>
                   <div
