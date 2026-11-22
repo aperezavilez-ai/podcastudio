@@ -73,3 +73,5 @@ export function safeRun(fn, context = '') {
     return null;
   }
 }
+
+export default logger;

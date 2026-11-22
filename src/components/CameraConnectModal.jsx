@@ -1153,28 +1153,28 @@ Instrucciones:
           )}
         </div>
 
-        {/* TABS */}
+        {/* TABS CON MOTORES INDEPENDIENTES */}
         <div className={styles.tabs}>
           <button
             type="button"
             className={`${styles.tabBtn} ${activeTab === 'usb' ? styles.tabActive : ''}`}
             onClick={() => setActiveTab('usb')}
           >
-            <Usb size={14} /> USB / Capturadora
+            <Usb size={14} /> Motor 1: USB / Hardware
           </button>
           <button
             type="button"
             className={`${styles.tabBtn} ${activeTab === 'wifi' ? styles.tabActive : ''}`}
             onClick={() => setActiveTab('wifi')}
           >
-            <Wifi size={14} /> WiFi / IP Stream
+            <Wifi size={14} /> Motor 2: WiFi / IP Stream
           </button>
           <button
             type="button"
             className={`${styles.tabBtn} ${activeTab === 'remote' ? styles.tabActive : ''}`}
             onClick={() => setActiveTab('remote')}
           >
-            <QrCode size={14} /> Móvil / Remota QR
+            <QrCode size={14} /> Motor 3: Móvil Remoto QR
           </button>
         </div>
 

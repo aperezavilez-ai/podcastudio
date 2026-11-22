@@ -58,6 +58,7 @@ import { PROGRAM_PROFILE_IDS, DEFAULT_PROGRAM_PROFILE_ID, getProgramProfile, isU
 import { USB_OPEN_TIERS, nextUsbTierDown, decideUsbOpenTier } from './utils/usbBudget.mjs';
 import { logger } from './utils/logger.js';
 import { version as APP_VERSION } from '../package.json';
+import { cameraHub, engineUSB, engineNetworkIP, engineWebRTC } from './engines/index.js';
 import { isNativeEngineEnabled, getNativeEngineConfig, FEATURE_FLAGS } from './config/featureFlags.js';
 import { VOICE_EFFECTS } from './utils/voiceEffectsProcessor.js';
 import { createStreamTransport } from './utils/streamTransport.js';
@@ -2931,6 +2932,13 @@ function PodcastStudioApp() {
   
   const getCamStream = (id) => { 
     const slotIdx = id - 1;
+    const hubStream = cameraHub.getSlotStream(slotIdx);
+    if (hubStream) {
+      const vTracks = hubStream.getVideoTracks ? hubStream.getVideoTracks() : [];
+      if (vTracks.length > 0 && !vTracks.every(t => t.readyState === 'ended')) {
+        return hubStream;
+      }
+    }
     const st = slotStreams[slotIdx];
     if (st) {
       const vTracks = st.getVideoTracks ? st.getVideoTracks() : [];
@@ -5487,9 +5495,11 @@ function PodcastStudioApp() {
       usbConnectInFlightRef.current.delete(flightKey);
       slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
       const videoInfo = getVideoTrackInfo(stream);
-      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' } };
+      const usbMeta = { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' };
+      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: usbMeta };
+      cameraHub.registerSlot(slot, 'usb', stream, usbMeta);
       setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-      setCameraMeta(prev => ({ ...prev, [slot]: { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' } }));
+      setCameraMeta(prev => ({ ...prev, [slot]: usbMeta }));
       if (nativeReleasedCamsRef.current?.[slot]) {
         const sinLiberada = { ...nativeReleasedCamsRef.current };
         delete sinLiberada[slot];
@@ -5705,30 +5715,28 @@ function PodcastStudioApp() {
     }
 
     try {
-      let stream = null;
-      let lastErr = null;
-      for (let attempt = 0; attempt <= 2; attempt++) {
-        try {
-          stream = await createWifiMediaStream(url);
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (attempt < 2) await new Promise(r => setTimeout(r, 1500));
-        }
+      const res = await cameraHub.connectCamera('wifi', slot, {
+        url,
+        label: label || `WiFi Cam ${slot + 1}`,
+      });
+      const stream = res?.stream;
+      if (!stream) throw new Error('No se pudo conectar a la cámara Wi-Fi / IP');
+
+      slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
+      const meta = res?.meta || { url, label: label || `WiFi Cam ${slot + 1}`, type: 'wifi' };
+      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: meta };
+      setSlotStreams(prev => ({ ...prev, [slot]: stream }));
+      setCameraMeta(prev => ({ ...prev, [slot]: meta }));
+      if (slot === 0) setLocalStream(stream);
+      if (slot >= camSlots.length && slot < 12) {
+        const expandedSlots = Array.from({ length: slot + 1 }, (_, i) => i + 1);
+        setCamSlots(expandedSlots);
+        camSlotsRef.current = expandedSlots;
       }
-      if (!stream) throw (lastErr || new Error('No se pudo conectar'));
-      if (stream) {
-        setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-        if (slot === 0) setLocalStream(stream);
-      }
-      setCameraMeta(prev => ({
-        ...prev,
-        [slot]: { url, label: label || `WiFi Cam ${slot + 1}`, type: 'wifi' }
-      }));
       saveCameraToHistory({ url, label: label || `WiFi Cam ${slot + 1}`, type: 'wifi', slot });
       return stream;
     } catch (err) {
-      logger.error('Error conectando cámara WiFi:', err);
+      logger.error('Error conectando cámara WiFi (Motor 2):', err);
       throw err;
     }
   };
@@ -5742,46 +5750,28 @@ function PodcastStudioApp() {
     }
 
     try {
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            mandatory: {
-              chromeMediaSource: 'desktop',
-              chromeMediaSourceId: sourceId,
-              minWidth: 1280,
-              maxWidth: 1920,
-              minHeight: 720,
-              maxHeight: 1080
-            }
-          }
-        });
-      } catch (err) {
-        // Fallback moderno para Chrome 107+
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            deviceId: { exact: sourceId },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            frameRate: { ideal: 30 }
-          }
-        });
+      const res = await cameraHub.connectCamera('screen', slot, {
+        sourceId,
+        label: label || `Ventana PC (CAM ${slot + 1})`,
+      });
+      const stream = res?.stream;
+      if (!stream) throw new Error('No se pudo capturar la ventana seleccionada');
+
+      slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
+      const meta = res?.meta || { deviceId: sourceId, label: label || `Ventana PC (CAM ${slot + 1})`, type: 'screen' };
+      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: meta };
+      setSlotStreams(prev => ({ ...prev, [slot]: stream }));
+      setCameraMeta(prev => ({ ...prev, [slot]: meta }));
+      if (slot === 0) setLocalStream(stream);
+      if (slot >= camSlots.length && slot < 12) {
+        const expandedSlots = Array.from({ length: slot + 1 }, (_, i) => i + 1);
+        setCamSlots(expandedSlots);
+        camSlotsRef.current = expandedSlots;
       }
-      if (stream) {
-        setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-        setCameraMeta(prev => ({
-          ...prev,
-          [slot]: { deviceId: sourceId, label: label || `Ventana PC (CAM ${slot + 1})`, type: 'screen' }
-        }));
-        saveCameraToHistory({ deviceId: sourceId, label: label || `Ventana PC (CAM ${slot + 1})`, type: 'screen' });
-        if (slot === 0) setLocalStream(stream);
-        return stream;
-      }
-      return null;
+      saveCameraToHistory({ deviceId: sourceId, label: label || `Ventana PC (CAM ${slot + 1})`, type: 'screen' });
+      return stream;
     } catch (err) {
-      logger.error('Error conectando ventana de escritorio:', err);
+      logger.error('Error conectando ventana de escritorio (Motor 1):', err);
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
         throw new Error('Permiso denegado para captura de pantalla. Autoriza en la configuración del navegador.');
       }
@@ -5828,6 +5818,9 @@ function PodcastStudioApp() {
       if (yaColocada !== undefined) {
         const idx = Number(yaColocada);
         ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} decision=reutilizar (ya colocada) destino=CAM ${idx + 1}`);
+        try {
+          cameraHub.connectCamera('remote', idx, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${idx}`, label: label || `Cámara ${idx + 1}` } });
+        } catch (e) {}
         setSlotStreams(prev => ({ ...prev, [idx]: remoteStream }));
         return idx;
       }
@@ -5854,6 +5847,10 @@ function PodcastStudioApp() {
     } else {
       ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} ocupacionPedida=[libre] decision=asignar destino=CAM ${targetSlot + 1}`);
     }
+    try {
+      cameraHub.connectCamera('remote', targetSlot, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${targetSlot}`, label: label || `Cámara ${targetSlot + 1}` } });
+    } catch (e) {}
+    slotStreamsRef.current = { ...slotStreamsRef.current, [targetSlot]: remoteStream };
     setSlotStreams(prev => ({ ...prev, [targetSlot]: remoteStream }));
     setCameraMeta(prev => ({
       ...prev,
@@ -5890,6 +5887,13 @@ function PodcastStudioApp() {
   }, [camSlots, slotStreams, cameraMeta, activeCam, handleWifiConnect, handleUsbConnect]);
 
   const handleDisconnectSlot = async (slot) => {
+    // 0. Liberar ranura en el Conmutador Central (CameraHub y su motor respectivo)
+    try {
+      await cameraHub.disconnectSlot(slot);
+    } catch (e) {
+      logger.warn(`[handleDisconnectSlot] Error en cameraHub.disconnectSlot(${slot}):`, e);
+    }
+
     // 1. Desconectar y liberar transporte WebRTC cloud si existe
     if (cloudTransportRef.current) {
       try {
