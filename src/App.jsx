@@ -47,7 +47,7 @@ import {
   captureMasterCanvasSnapshot, getMasterCanvas, getProgramStream, hasMasterCanvasPresentedFrames,
   setVoiceMonitor, syncStudioAudio, getCameraSnapshots,
   startNativeEngineBroadcast, stopNativeEngineBroadcast,
-  getActiveInitHeader,
+  getActiveInitHeader, getOrWaitForInitHeader, restartMasterMediaRecorder,
   setProgramFrameTap, switchEngineToWebmChunks, setProgramSize,
   registerCameraVideoElement, getCameraFrameHealth,
   getCompositionGovernorState, getRenderDiagStats,
@@ -4597,7 +4597,7 @@ function PodcastStudioApp() {
           setIsRecording(false);
           setIsRecordingPaused(false);
           isRecordingPausedRef.current = false;
-          if (!isStreamingRef.current) stopBroadcastEngine();
+          // Mantener la cámara y el visor de estudio activos sin apagar el broadcast
           showToast('Grabación finalizada: ' + (data?.error || 'El proceso se detuvo'), 'error', 6000);
         }
       });
@@ -4798,14 +4798,6 @@ function PodcastStudioApp() {
         recordingStartPendingTimeRef.current = Date.now();
         recordingChunksRef.current = [];
         recordingChunkCountRef.current = 0;
-        if (!window.api) {
-          // Modo web: si el motor ya estaba activo, su cabecera WebM es el
-          // primer fragmento del arreglo de descarga.
-          try { const h = getActiveInitHeader(); if (h) recordingChunksRef.current.push(h); } catch {}
-        } else {
-          // Modo Electron: si ya existe cabecera activa, enviarla al núcleo
-          try { const h = getActiveInitHeader(); if (h && window.api?.sendStreamChunk) window.api.sendStreamChunk(h); } catch {}
-        }
         setRecordingTime(0);
         setIsRecordingPaused(false);
         isRecordingPausedRef.current = false;
@@ -4843,18 +4835,33 @@ function PodcastStudioApp() {
         if (!masterStream || masterStream.getVideoTracks().length === 0) {
           throw new Error('El compositor Master no generó video grabable. Verifica una cámara activa y los permisos de medios.');
         }
+
         if (flowMode === 'webcodecs' && !programFlowRef.current.pump) {
           const flowOk = await startWebcodecsFlow(masterStream);
           if (!flowOk) {
-            // La bomba no arrancó: el motor crea su MediaRecorder WebM y
-            // el núcleo transcodifica una sola vez (respaldo declarado).
             switchEngineToWebmChunks();
             programFlowRef.current.mode = 'webm';
             notifyProgramFlowMode('webm');
           }
         } else if (flowMode === 'webm') {
           programFlowRef.current.mode = 'webm';
+          // Si no estamos transmitiendo en vivo, reiniciar el grabador para que la sesión de grabación
+          // comience limpia desde el segundo 0 con su cabecera WebM EBML completa y válida:
+          if (!isStreamingRef.current) {
+            restartMasterMediaRecorder();
+          }
         }
+
+        // Obtener la cabecera completa y enviarla a Electron antes de que FFmpeg comience a leer pipe:0
+        try {
+          const initHeader = await getOrWaitForInitHeader(1200);
+          if (initHeader) {
+            recordingChunksRef.current.push(initHeader);
+            if (window.api?.sendStreamChunk) {
+              window.api.sendStreamChunk(initHeader);
+            }
+          }
+        } catch (e) {}
 
         // 2. Activar timer y estado de grabación una vez que el flujo está asegurado
         isRecordingRef.current = true;
@@ -4926,7 +4933,6 @@ function PodcastStudioApp() {
         setIsRecording(false);
         setIsStartingRecording(false);
         recordingStartTimeRef.current = null;
-        if (!isStreamingRef.current) { stopBroadcastEngine(); stopProgramFlow(); }
         try { await window.api?.cancelRecording?.(); } catch (cancelError) {}
         logger.error('[handleRecord] Error general al iniciar grabación:', err);
         showToast('Error al iniciar grabación: ' + (err?.message || 'Desconocido'), 'error', 6000);

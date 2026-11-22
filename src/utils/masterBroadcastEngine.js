@@ -2256,12 +2256,9 @@ export function getActiveInitHeader() {
 
 export async function getOrWaitForInitHeader(timeoutMs = 1500) {
   if (cachedInitHeader) return cachedInitHeader.slice(0);
-  if (mediaRecorder && mediaRecorder.state === 'recording') {
-    try { mediaRecorder.requestData(); } catch (e) {}
-  }
   const start = Date.now();
   while (!cachedInitHeader && (Date.now() - start < timeoutMs)) {
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 20));
   }
   return cachedInitHeader ? cachedInitHeader.slice(0) : null;
 }
@@ -2423,7 +2420,12 @@ function createMasterMediaRecorder() {
       if (!e.data || e.data.size === 0) return;
       pendingMediaChunkDelivery = pendingMediaChunkDelivery.then(async () => {
         const buffer = await e.data.arrayBuffer();
-        if (!cachedInitHeader) cachedInitHeader = buffer.slice(0);
+        if (!cachedInitHeader) {
+          const u8 = new Uint8Array(buffer);
+          if (u8.length >= 4 && u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) {
+            cachedInitHeader = buffer.slice(0);
+          }
+        }
         chunkListeners.forEach((listener) => { try { listener(buffer); } catch (err) {} });
       }).catch((err) => {
         console.warn('[MasterRecorder] Error procesando segmento:', err?.message || err);
@@ -2431,13 +2433,24 @@ function createMasterMediaRecorder() {
     };
     try {
       mediaRecorder.start(250);
-      try { mediaRecorder.requestData(); } catch (e) {}
     } catch (startErr) {
       console.error('[MasterRecorder] Error al ejecutar mediaRecorder.start():', startErr);
     }
   }
 
   return mediaRecorder;
+}
+
+// Reinicio limpio del grabador de programa:
+// Garantiza que el primer chunk sea una cabecera WebM EBML completa desde tiempo 0.
+export function restartMasterMediaRecorder() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    try { mediaRecorder.stop(); } catch (e) {}
+    mediaRecorder = null;
+  }
+  cachedInitHeader = null;
+  externalChunkMode = false;
+  return createMasterMediaRecorder();
 }
 
 // Volteo en vivo (núcleo v2.0.0): si la bomba WebCodecs muere a mitad de

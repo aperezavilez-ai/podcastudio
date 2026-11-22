@@ -394,8 +394,8 @@ function createProgramCore(deps) {
     const masterRate = fmtKbps(profile.masterBitrateBps);
     return {
       args: [
-        '-probesize', '1M',
-        '-analyzeduration', '500000',
+        '-probesize', '5M',
+        '-analyzeduration', '2000000',
         '-flags', 'low_delay',
         '-fflags', '+discardcorrupt+nobuffer',
         '-f', 'webm', '-i', 'pipe:0',
@@ -1300,12 +1300,6 @@ function createProgramCore(deps) {
     let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     if (isEbml) {
       webmHeaderBuffer = Buffer.from(buf);
-    } else if (!webmHeaderBuffer) {
-      const idx = buf.indexOf(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
-      if (idx >= 0) {
-        webmHeaderBuffer = Buffer.from(buf.subarray(idx));
-        isEbml = idx === 0;
-      }
     }
     if (mode === 'webcodecs') {
       log('Núcleo v2: cambio de modo webcodecs → webm; el grafo se reinicia.');
@@ -1318,10 +1312,18 @@ function createProgramCore(deps) {
     ensureEncoder().then((ok) => {
       if (ok && encoderProc) {
         if (encoderProc._needsWebmHeader) {
-          if (!isEbml && webmHeaderBuffer) {
+          if (isEbml) {
+            writeIntake(encoderProc, buf, 0);
+            encoderProc._needsWebmHeader = false;
+            return;
+          } else if (webmHeaderBuffer) {
             writeIntake(encoderProc, webmHeaderBuffer, 0);
+            encoderProc._needsWebmHeader = false;
+          } else {
+            // Aún no tenemos cabecera EBML para iniciar FFmpeg:
+            // Descartar fragmentos intermedios para no corromper la entrada de FFmpeg
+            return;
           }
-          encoderProc._needsWebmHeader = false;
         }
         writeIntake(encoderProc, buf, 0);
       }
