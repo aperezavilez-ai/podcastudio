@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('api', {
   getDesktopSources: (opts) => ipcRenderer.invoke('get-desktop-sources', opts),
   openExternal: (url) => ipcRenderer.send('open-external', url),
   openRecordingsFolder: (projectName) => ipcRenderer.send('open-recordings-folder', projectName),
+  openProjectFolder: (projectName) => ipcRenderer.send('open-recordings-folder', projectName),
 
   onMobileWsConnected: (cb) => ipcRenderer.on('mobile-ws-connected', (e, id) => cb(id)),
   onRemoteOffer: (cb) => ipcRenderer.on('remote-offer', (e, data) => cb(data)),

@@ -1145,8 +1145,19 @@ function PodcastStudioApp() {
   const setGuestRole = (val) => {
     setInvitados(prev => prev.map((g, i) => i === activeInvitadoIdx ? { ...g, role: val } : g));
   };
+  const [topic, setTopic] = useState(() => {
+    try {
+      return localStorage.getItem('podcastudio_project_name') || 'El futuro del podcast';
+    } catch {
+      return 'El futuro del podcast';
+    }
+  });
 
-  const [topic, setTopic] = useState('El futuro del podcast');
+  useEffect(() => {
+    try {
+      if (topic) localStorage.setItem('podcastudio_project_name', topic);
+    } catch (e) {}
+  }, [topic]);
   const [contactPhone, setContactPhone] = useState('+52 667 491 2221');
   const [subContact, setSubContact] = useState('Atención directa & Consultas en vivo');
   const [promoCode, setPromoCode] = useState('Código: PODCAST24 · Descuento Exclusivo');
@@ -4998,13 +5009,6 @@ function PodcastStudioApp() {
         // fuera del camino síncrono del clic de Detener.
         if (!thumbnailDataUrl && snapshotCanvas) {
           thumbnailDataUrl = await canvasToJpegDataUrl(snapshotCanvas, 640);
-          if (thumbnailDataUrl && window.api?.saveRecordingThumbnail && stopRes?.path) {
-            const thumbRes = await window.api.saveRecordingThumbnail({
-              projectName: topic || 'Proyecto_General',
-              base64Data: thumbnailDataUrl
-            }).catch(e => ({ success: false, error: e.message }));
-            if (!thumbRes?.success) logger.warn('[App] Error guardando miniatura:', thumbRes?.error);
-          }
         }
         const chunks = recordingChunksRef.current;
         const recBlob = chunks.length > 0 ? new Blob(chunks, { type: 'video/webm' }) : null;
@@ -7556,6 +7560,60 @@ function PodcastStudioApp() {
 
           {!isRightPanelCollapsed && (
             <div className="flex-1 overflow-y-auto p-2 space-y-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+
+              {/* CARD: NOMBRE DEL PROYECTO / EPISODIO (ARRIBA DEL LOGO) */}
+              <div className="border border-orange-500/40 rounded-xl bg-gradient-to-br from-[#1c140e] to-[#141414] p-2.5 space-y-2 shadow-lg">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black text-orange-400 flex items-center gap-1.5 uppercase tracking-wide">
+                    <FolderOpen size={14} className="text-orange-400" /> Nombre del Proyecto
+                  </span>
+                  {topic && (
+                    <span className="text-[9px] bg-orange-950/80 text-orange-300 font-bold px-1.5 py-0.5 rounded border border-orange-500/30 font-mono">
+                      Carpeta activa
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    value={topic}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTopic(val);
+                      try { localStorage.setItem('podcastudio_project_name', val); } catch (err) {}
+                    }}
+                    placeholder="Escribe el nombre del proyecto..."
+                    className="w-full bg-[#0a0a0a] border border-[#383838] focus:border-orange-500 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white placeholder-gray-500 outline-none transition-colors"
+                  />
+                  <p className="text-[9.5px] text-gray-400 font-mono truncate" title={`proyectos/${topic ? topic.replace(/[/\\?%*:|"<>]/g, '_').trim() : 'Proyecto_General'}/`}>
+                    📁 proyectos/{topic ? topic.replace(/[/\\?%*:|"<>]/g, '_').trim() : 'Proyecto_General'}/
+                  </p>
+                </div>
+                <div className="flex gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = topic ? topic.replace(/[/\\?%*:|"<>]/g, '_').trim() : 'Proyecto_General';
+                      if (window.api?.openRecordingsFolder) window.api.openRecordingsFolder(clean);
+                      else if (window.api?.openProjectFolder) window.api.openProjectFolder(clean);
+                    }}
+                    className="flex-1 py-1.5 px-2 bg-[#222] hover:bg-[#2c2c2c] text-[10.5px] text-gray-300 hover:text-white font-bold rounded flex items-center justify-center gap-1.5 border border-[#383838] transition-colors cursor-pointer"
+                    title="Abrir carpeta del proyecto en el Explorador de Windows"
+                  >
+                    <FolderOpen size={12} className="text-orange-400" /> Abrir Carpeta
+                  </button>
+                  {recordedVideoData && !isRecording && (
+                    <button
+                      type="button"
+                      onClick={() => setShowExportModal(true)}
+                      className="flex-1 py-1.5 px-2 bg-emerald-700/80 hover:bg-emerald-600 text-[10.5px] text-white font-bold rounded flex items-center justify-center gap-1.5 border border-emerald-500/50 transition-colors cursor-pointer"
+                      title="Abrir panel de descarga en todos los formatos"
+                    >
+                      <Download size={12} /> Descargas
+                    </button>
+                  )}
+                </div>
+              </div>
 
               {/* CARD: LOGO OFICIAL DEL PROYECTO O VIDEO 3D ANIMADO */}
               <div className="border border-[#222] rounded bg-[#161616] p-2.5 space-y-2.5">

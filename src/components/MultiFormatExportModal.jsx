@@ -46,7 +46,7 @@ export default function MultiFormatExportModal({
   onClose,
   recording,
   highlights = [],
-  selectedNetworks = ['facebook', 'youtube', 'tiktok', 'instagram'],
+  selectedNetworks = ['tiktok', 'instagram', 'youtube', 'facebook'],
   onDownloadOriginal,
   onDownloadMp4,
   onDownloadCleanVoice,
@@ -189,6 +189,9 @@ export default function MultiFormatExportModal({
             text: `¡Formato ${preset.label} guardado en tu carpeta de proyecto con éxito!` 
           })
           setConvertingKey(null)
+          setTimeout(() => {
+            if (typeof onClose === 'function') onClose()
+          }, 1400)
           return
         }
         throw new Error(res?.error || 'No se pudo guardar el formato.');
@@ -228,6 +231,9 @@ export default function MultiFormatExportModal({
       a.download = filename
       a.click()
       URL.revokeObjectURL(url)
+      setTimeout(() => {
+        if (typeof onClose === 'function') onClose()
+      }, 1400)
     } catch (err) {
       if (!cancelRef.current) {
         console.error('Error al exportar formato:', err)
@@ -313,6 +319,9 @@ export default function MultiFormatExportModal({
     const failedFormats = packResults.filter(r => !r.ok)
     if (failedFormats.length === 0) {
       setClipNotice({ type: 'success', text: `¡Pack de formatos para redes exportado con éxito en tu proyecto!` })
+      setTimeout(() => {
+        if (typeof onClose === 'function') onClose()
+      }, 1500)
     } else if (failedFormats.length === packResults.length) {
       setClipNotice({ type: 'error', text: `No se pudo exportar ningún formato. Revisa el Master e inténtalo de nuevo.` })
     } else {

@@ -1,10 +1,10 @@
 import { fixWebmDuration } from './fixWebmDuration.js'
 
 export const SOCIAL_PRESETS_EXPORT = [
-  { id: 'facebook', key: '16:9', width: 1920, height: 1080, label: 'Facebook (16:9)', network: 'Facebook Watch · Páginas Facebook · FB Live', filenameSuffix: 'Facebook_16x9', badge: 'Horizontal Full HD', icon: 'ti ti-brand-facebook', color: '#1877f2' },
+  { id: 'tiktok', key: '9:16', width: 1080, height: 1920, label: 'TikTok / Reels / Shorts (9:16)', network: 'TikTok · Instagram Reels · Shorts · Facebook Reels', filenameSuffix: 'TikTok_Reels_9x16', badge: 'Vertical (Prioridad Reels/Shorts)', icon: 'ti ti-brand-tiktok', color: '#00f2fe' },
+  { id: 'instagram', key: '1:1', width: 1080, height: 1080, label: 'Instagram Feed (1:1)', network: 'Instagram Feed · Facebook Feed · LinkedIn', filenameSuffix: 'Instagram_Feed_1x1', badge: 'Cuadrado Feed', icon: 'ti ti-brand-instagram', color: '#e1306c' },
   { id: 'youtube', key: '16:9_yt', baseFormat: '16:9', width: 1920, height: 1080, label: 'YouTube (16:9)', network: 'YouTube · YouTube Live · Canal', filenameSuffix: 'YouTube_16x9', badge: 'Horizontal Full HD', icon: 'ti ti-brand-youtube', color: '#ef4444' },
-  { id: 'tiktok', key: '9:16', width: 1080, height: 1920, label: 'TikTok / Reels (9:16)', network: 'TikTok · Facebook Reels · Instagram Reels · Shorts', filenameSuffix: 'TikTok_Reels_9x16', badge: 'Vertical Auto-Framing', icon: 'ti ti-brand-tiktok', color: '#00f2fe' },
-  { id: 'instagram', key: '1:1', width: 1080, height: 1080, label: 'Instagram Feed (1:1)', network: 'Instagram Feed · Facebook Feed · LinkedIn', filenameSuffix: 'Instagram_Feed_1x1', badge: 'Cuadrado Balanceado', icon: 'ti ti-brand-instagram', color: '#e1306c' },
+  { id: 'facebook', key: '16:9', width: 1920, height: 1080, label: 'Facebook (16:9)', network: 'Facebook Watch · Páginas Facebook · FB Live', filenameSuffix: 'Facebook_16x9', badge: 'Horizontal Full HD', icon: 'ti ti-brand-facebook', color: '#1877f2' },
 ]
 
 async function resolveVideoDuration(video, fallbackDuration = 0) {
@@ -30,7 +30,7 @@ async function resolveVideoDuration(video, fallbackDuration = 0) {
 }
 
 export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', options = {}) {
-  const preset = SOCIAL_PRESETS_EXPORT.find(p => p.key === targetFormat) || SOCIAL_PRESETS_EXPORT[2]
+  const preset = SOCIAL_PRESETS_EXPORT.find(p => p.key === targetFormat) || SOCIAL_PRESETS_EXPORT[0]
   const targetW = preset.width || (targetFormat === '9:16' ? 1080 : targetFormat === '1:1' ? 1080 : 1920)
   const targetH = preset.height || (targetFormat === '9:16' ? 1920 : targetFormat === '1:1' ? 1080 : 1080)
   const mode = options.mode || 'smart-crop'
