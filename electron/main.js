@@ -2417,9 +2417,6 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     convertProc.on('error', (err) => {
       resolve({ success: false, error: `No se pudo iniciar proceso FFmpeg: ${err.message}` });
     });
-      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch (e) {}
-      resolve({ success: false, error: err.message });
-    });
   });
 });
 
