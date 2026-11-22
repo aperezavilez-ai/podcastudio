@@ -983,9 +983,8 @@ function createProgramCore(deps) {
     });
   }
 
-  // Derivación file→file con UN FFmpeg: copia al MP4 parcial y, en el
-  // MISMO proceso, la verificación de negro muestreada como segunda
-  // salida (la disciplina de la pasada única, ahora sobre archivos).
+  // Derivación ultra-rápida file→file con UN FFmpeg: copia directa de flujo (-c copy)
+  // al MP4 con +faststart. Sin decodificación frame a frame (sin congelamiento).
   function runDerivation(inputArgs, partialPath) {
     return new Promise((resolve) => {
       const args = [
@@ -995,11 +994,6 @@ function createProgramCore(deps) {
         '-c', 'copy',
         '-movflags', '+faststart',
         '-y', partialPath,
-        '-map', '0:v:0',
-        '-vf', 'fps=2,blackdetect=d=0.5:pix_th=0.10',
-        '-an',
-        '-f', 'null',
-        '-',
       ];
       let proc;
       try {

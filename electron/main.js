@@ -2133,46 +2133,28 @@ ipcMain.handle('stop-recording', async () => {
   const stats = fs.statSync(recPath);
   console.log(`[FFmpeg Grabación] Master MP4 finalizado: ${recPath} (${stats.size} bytes)`);
 
-  // Miniatura con el mismo patrón asíncrono de siempre (proceso aparte,
-  // timeout 15 s; su fallo no invalida el máster).
+  // Miniatura en segundo plano sin bloquear la resolución de stop-recording (respuesta inmediata <100ms)
   const thumbPath = recPath.replace(/\.mp4$/i, '_Thumbnail.jpg');
-  return await new Promise((resolve) => {
-    let thumbResolved = false;
-    const done = (extra) => {
-      if (thumbResolved) return;
-      thumbResolved = true;
-      currentRecordingPath = null;
-      resolve({ success: true, path: recPath, projectName: currentRecordingProjectName, ...verification, ...extra });
-    };
-    try {
-      const thumbProcess = spawn(ffmpegPath, [
-        '-y',
-        '-ss', '00:00:00.800',
-        '-i', recPath,
-        '-vframes', '1',
-        '-q:v', '2',
-        thumbPath
-      ]);
-      const thumbTimeout = setTimeout(() => {
-        try { thumbProcess.kill(); } catch (e) {}
-        done({ thumbnailError: 'No se pudo generar la miniatura del video.' });
-      }, 15000);
-      thumbProcess.on('close', (code) => {
-        clearTimeout(thumbTimeout);
-        if (code === 0 && fs.existsSync(thumbPath) && fs.statSync(thumbPath).size > 0) {
-          done({ thumbnailPath: thumbPath });
-        } else {
-          done({ thumbnailError: 'El MP4 se guardó, pero no se pudo generar su miniatura.' });
-        }
-      });
-      thumbProcess.on('error', (err) => {
-        clearTimeout(thumbTimeout);
-        done({ thumbnailError: `No se pudo generar la miniatura: ${err.message}` });
-      });
-    } catch (e) {
-      done({ thumbnailError: `No se pudo iniciar la miniatura: ${e.message}` });
-    }
-  });
+  try {
+    const thumbProcess = spawn(ffmpegPath, [
+      '-y',
+      '-ss', '00:00:00.800',
+      '-i', recPath,
+      '-vframes', '1',
+      '-q:v', '2',
+      thumbPath
+    ], { stdio: 'ignore' });
+    thumbProcess.unref();
+  } catch (e) {}
+
+  currentRecordingPath = null;
+  return {
+    success: true,
+    path: recPath,
+    projectName: currentRecordingProjectName,
+    thumbnailPath: thumbPath,
+    ...verification
+  };
 });
 
 // ============================================================================

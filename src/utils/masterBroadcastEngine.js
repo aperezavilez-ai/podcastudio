@@ -1010,12 +1010,28 @@ function drawCintillo(cintillo, topic) {
   const title = cintillo.text || topic || 'Programa en Vivo';
   const subtitle = cintillo.subtitle || '';
   const color = cintillo.color || '#e8612a';
+  const pos = cintillo.position || currentState.cintilloPosition || 'bl';
 
-  const x = 70;
-  const y = 1080 - 190;
   const w = Math.min(1050, Math.max(550, title.length * 20 + 200));
   const h = subtitle ? 115 : 85;
   const radius = 16;
+
+  let x = 70;
+  let y = 1080 - 190;
+  if (pos === 'br' || pos === 'bottom-right') {
+    x = 1920 - w - 70;
+  } else if (pos === 'bc' || pos === 'bottom-center') {
+    x = Math.round((1920 - w) / 2);
+  } else if (pos === 'tl' || pos === 'top-left') {
+    x = 70;
+    y = 70;
+  } else if (pos === 'tc' || pos === 'top-center') {
+    x = Math.round((1920 - w) / 2);
+    y = 70;
+  } else if (pos === 'tr' || pos === 'top-right') {
+    x = 1920 - w - 70;
+    y = 70;
+  }
 
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';

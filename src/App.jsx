@@ -3,7 +3,7 @@ import {
   Video, Mic, MicOff, Sparkles, Settings, Play, Pause, Square, QrCode, Share2, Camera, 
   Sliders, Volume2, Users, LayoutGrid, Plus, Headphones, Wifi, Search, 
   Grid, Eye, EyeOff, X, Copy, Link, Mail, MessageCircle, Globe, Sun, Disc, Smartphone, 
-  CheckCircle, Download, UploadCloud, Image as ImageIcon, FileVideo, AudioLines, Monitor,
+  CheckCircle, Download, UploadCloud, Image as ImageIcon, FileVideo, AudioLines, Monitor, Film, FolderOpen,
   BookOpen, Type, Layers, Music, ChevronRight, ChevronLeft, PanelRight, ChevronDown,
   PlayCircle, PauseCircle, Upload, Facebook, Youtube, Instagram, VolumeX, Sparkle, RefreshCw,
   Radio, Tv, Trash2, Loader2, Pencil, HelpCircle, RotateCcw, Zap, FlipHorizontal, Tablet, Tag, Lock, Focus
@@ -6543,7 +6543,7 @@ function PodcastStudioApp() {
             y con barrido (medido por Lu en su reproducción y visto por
             Luis en la web: «muy retrazado y con barrido»), y en reposo
             no aporta nada — es la misma cámara de programa sin componer. */}
-        {!enModoMotor && (isRecording || isStreaming || isoRecordingEnabled || isTransitioning) && <MasterProgramMonitor />}
+        {!enModoMotor && (isRecording || isStreaming || isoRecordingEnabled || isTransitioning || (cintillosVisible && cintillo?.active)) && <MasterProgramMonitor />}
         {/* v3.4.8: en sesión nativa viva, el monitor máster enseña la
             señal DEL MOTOR (los fotogramas JPEG que bombea por IPC)
             en el lugar del vídeo: la ranura de programa está liberada
@@ -6769,6 +6769,19 @@ function PodcastStudioApp() {
                  <div className="w-2 h-2 bg-white rounded-full"></div>
                  <span>REC MASTER</span>
                  <span className="font-mono bg-black/40 px-1.5 py-0.5 rounded text-[11px]">{formatTime(recordingTime)}</span>
+               </button>
+             )}
+
+             {/* ACCESO PERSISTENTE A ÚLTIMA GRABACIÓN / DESCARGA */}
+             {recordedVideoData && !isRecording && (
+               <button
+                 type="button"
+                 onClick={() => setShowExportModal(true)}
+                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-xs shadow-lg shadow-emerald-950/60 border border-emerald-400/50 cursor-pointer transition-all active:scale-95 animate-pulse"
+                 title="Reabrir formatos de exportación y descarga de la última grabación"
+               >
+                 <Download size={13} />
+                 <span>DESCARGAR ÚLTIMA GRABACIÓN</span>
                </button>
              )}
 
@@ -7066,8 +7079,8 @@ function PodcastStudioApp() {
               )}
 
 
-              {/* CINTILLO BROADCAST TRANSLÚCIDO 3D EN MONITOR MASTER */}
-              {cintillosVisible && cintillo?.active && (
+              {/* CINTILLO BROADCAST TRANSLÚCIDO 3D (en Electron Master el lienzo canvas compone el cintillo único para eliminar duplicaciones de raíz) */}
+              {!isElectronMaster && cintillosVisible && cintillo?.active && (
                 <CintilloOverlay
                   styleId={cintilloStyle}
                   tag={cintillo.tag || 'TEMA'}
@@ -8969,6 +8982,42 @@ function PodcastStudioApp() {
                 >
                   <X size={13} /> CANCELAR Y DESCARTAR GRABACIÓN
                 </button>
+              )}
+
+              {/* CARD PERSISTENTE DE ÚLTIMA GRABACIÓN (DESCARGA Y EXPORTACIÓN MULTI-REDES) */}
+              {recordedVideoData && !isRecording && (
+                <div className="mt-3 p-3 bg-gradient-to-br from-[#0c2217] via-[#091811] to-[#050e0a] border border-emerald-500/50 rounded-xl shadow-xl flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black text-emerald-400 flex items-center gap-1.5 uppercase tracking-wide">
+                      <Film size={13} className="text-emerald-400" /> Grabación lista
+                    </span>
+                    <span className="text-[10px] font-mono bg-black/60 border border-emerald-500/30 text-emerald-300 px-2 py-0.5 rounded-full font-bold">
+                      {formatTime(recordedVideoData.duration || 0)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowExportModal(true)}
+                    className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/60 cursor-pointer transition-all active:scale-95 border border-emerald-400/40"
+                    title="Abrir ventana de descarga y selector de formatos para redes sociales"
+                  >
+                    <Download size={14} /> DESCARGAR / EXPORTAR
+                  </button>
+                  {recordedVideoData.filePath && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.api?.openProjectFolder && recordedVideoData.projectName) {
+                          window.api.openProjectFolder(recordedVideoData.projectName);
+                        }
+                      }}
+                      className="w-full py-1.5 px-2.5 bg-[#17202e] hover:bg-[#222f42] text-cyan-300 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 border border-cyan-500/30 cursor-pointer transition-all"
+                      title="Abrir carpeta del proyecto en el Explorador de Windows"
+                    >
+                      <FolderOpen size={12} /> ABRIR CARPETA
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

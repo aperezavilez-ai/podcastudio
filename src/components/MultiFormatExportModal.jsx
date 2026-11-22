@@ -368,7 +368,7 @@ export default function MultiFormatExportModal({
   if (!open || !recording) return null
 
   return (
-    <div className={styles.overlay} onClick={handleModalClose}>
+    <div className={styles.overlay}>
       <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
         <div className={styles.header}>
           <div>
