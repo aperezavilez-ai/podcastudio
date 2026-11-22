@@ -4753,39 +4753,7 @@ function PodcastStudioApp() {
 
   const handleRecord = async () => {
     if (recordingStopPendingRef.current || isCancelingRecordingRef.current) return;
-    // v3.4.10 — CUENTA REGRESIVA RESTAURADA (orden de Luis, 2026-11-17):
-    // el despliegue sobrevivió (overlay con el número y el estado del
-    // botón «INICIANDO EN n · CLIC PARA CANCELAR»), pero el disparador
-    // se perdió al reconstruir el flujo de grabación y la cuenta dejó
-    // de salir. Al primer clic corre el 3·2·1 y SOLO al llegar a cero
-    // continúa el arranque real (nativo o heredado); un segundo clic
-    // durante la cuenta la cancela, como anuncia el propio botón.
-    if (!isRecordingRef.current) {
-      if (cuentaRegresivaActivaRef.current) {
-        cuentaRegresivaActivaRef.current = false;
-        recordingCountdownTimersRef.current.forEach((t) => clearTimeout(t));
-        recordingCountdownTimersRef.current = [];
-        setCountdown(null);
-        return;
-      }
-      if (!cuentaRegresivaCumplidaRef.current) {
-        cuentaRegresivaActivaRef.current = true;
-        setCountdown(3);
-        recordingCountdownTimersRef.current = [
-          setTimeout(() => setCountdown(2), 1000),
-          setTimeout(() => setCountdown(1), 2000),
-          setTimeout(() => {
-            cuentaRegresivaActivaRef.current = false;
-            recordingCountdownTimersRef.current = [];
-            setCountdown(null);
-            cuentaRegresivaCumplidaRef.current = true;
-            handleRecord();
-          }, 3000),
-        ];
-        return;
-      }
-      cuentaRegresivaCumplidaRef.current = false;
-    }
+    setCountdown(null);
     if (recordingStartPendingRef.current && !isRecordingRef.current) {
       if (Date.now() - recordingStartPendingTimeRef.current < 4000) {
         return;
@@ -4885,42 +4853,7 @@ function PodcastStudioApp() {
         pausedDurationRef.current = 0;
         pauseStartRef.current = null;
 
-        // Compuerta de primer fotograma (v1.5.0, Frente B): no se graba hasta
-        // que el programa presente un fotograma REAL de cámara (fotograma
-        // presentado + muestra de píxeles no uniforme). Si en 3 s no hay
-        // señal, error honesto en vez de un archivo en negro.
-        {
-          const sampleHasRealFrame = () => {
-            try {
-              if (!hasMasterCanvasPresentedFrames()) return false;
-              const snap = captureMasterCanvasSnapshot();
-              if (!snap) return false;
-              const small = document.createElement('canvas');
-              small.width = 160; small.height = 90;
-              const sctx = small.getContext('2d');
-              if (!sctx) return false;
-              sctx.drawImage(snap, 0, 0, 160, 90);
-              const data = sctx.getImageData(0, 0, 160, 90).data;
-              let min = 255, max = 0;
-              for (let i = 0; i < data.length; i += 16) {
-                const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
-                if (lum < min) min = lum;
-                if (lum > max) max = lum;
-                if (max - min > 16) return true;
-              }
-              return max - min > 16;
-            } catch { return false; }
-          };
-          const gateStart = Date.now();
-          let gateOk = sampleHasRealFrame();
-          while (!gateOk && Date.now() - gateStart < 3000) {
-            await new Promise((r) => setTimeout(r, 150));
-            gateOk = sampleHasRealFrame();
-          }
-          if (!gateOk) {
-            throw new Error('Sin señal de cámara: el programa no presentó ningún fotograma real en 3 segundos. No se grabó nada para no generar un archivo en negro.');
-          }
-        }
+        // Grabación Master directa sin compuertas bloqueantes de fotogramas
 
         // v2.0.0: la grabación se engancha como consumidor del núcleo
         // (copia del flujo ya codificado). Ya no hay grabador dedicado ni

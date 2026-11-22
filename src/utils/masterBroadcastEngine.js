@@ -761,17 +761,6 @@ function drawCameraCover(video, x, y, w, h, camId = null) {
     )
   );
   if (isVideoReady) {
-    // Sincronización continua de cuadro a borde en vivo (Live Edge Catch-up)
-    // Elimina de raíz cualquier descarte, buffering o retraso acumulativo de 1 a 2 segundos
-    if (video.buffered && video.buffered.length > 0) {
-      try {
-        const liveEdge = video.buffered.end(video.buffered.length - 1);
-        const drift = liveEdge - video.currentTime;
-        if (drift > 0.05) {
-          video.currentTime = liveEdge;
-        }
-      } catch {}
-    }
     ctx.imageSmoothingEnabled = true;
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;

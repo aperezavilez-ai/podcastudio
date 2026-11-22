@@ -15,10 +15,8 @@ export function bindVideoKeepAlive(video) {
     // toggles the physical camera track, so it cannot trigger UVC negotiation.
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = setTimeout(() => {
-      if (video.srcObject === stream && video.currentTime === before) {
+      if (video.paused && video.srcObject === stream) {
         try {
-          video.srcObject = null
-          video.srcObject = stream
           video.play().catch(() => {})
         } catch { /* noop */ }
       }
