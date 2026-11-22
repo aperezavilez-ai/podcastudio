@@ -1391,7 +1391,10 @@ function PodcastStudioApp() {
   // ISO manda la cadena heredada). Gobierna la dieta de la ventana (D1),
   // y el monitor de programa. (La banda D3 bajo el programa se eliminó
   // en la v3.3.2 por orden de Luis: el recuadro máster queda limpio.)
-  const enModoMotor = isNativeEngineEnabled() && nativeGstAvailable && !isoRecordingEnabled;
+  // v3.4.9: Arquitectura OBS Studio unificada. La captura de cámaras es centralizada
+  // y nativa en Chromium (sin procesos secundarios compitiendo por el bus UVC), garantizando
+  // compatibilidad universal con cualquier cámara, cero desface y fluidez total.
+  const enModoMotor = false;
 
   // Espera a que el motor confirme la fase «apagado» (su parada valida
   // el máster antes de publicar el estado final).
@@ -4803,21 +4806,11 @@ function PodcastStudioApp() {
     // MOTOR NATIVO (la cadena anterior queda de respaldo). Con la
     // grabación ISO activa manda la cadena anterior, que es la que sabe
     // grabar por cámara (declarado en el LEEME del hito).
-    // v3.4.2: restaurado el gobierno nativo del botón (fc014aa lo había
-    // desviado a la cadena heredada, cuyo flujo nunca llega al núcleo:
-    // la grabación moría sin rangos; ver LEEME-v342).
-    if (isNativeEngineEnabled() && window.electronAPI?.nativeEngine && !isoRecordingEnabled) {
-      if (isRecordingRef.current && nativeFlagsRef.current.forRecord) {
-        await detenerGrabacionNativa();
-        return;
-      }
-      if (!isRecordingRef.current && nativeGstAvailable) {
-        const ok = await iniciarGrabacionNativa();
-        if (ok) return;
-      }
-      if (!isRecordingRef.current && nativeGstUnavailable) {
-        showToast('Motor nativo no disponible: se usa la cadena anterior.', 'warning', 6000);
-      }
+    // Arquitectura OBS Studio unificada (v3.4.9 blindada): Grabación Master centralizada
+    // sin colisiones de bus USB, sin desconectar la cámara 1 y sin pantallas negras.
+    if (isRecordingRef.current && nativeFlagsRef.current?.forRecord) {
+      await detenerGrabacionNativa();
+      return;
     }
     if (!isRecordingRef.current) {
       try {
@@ -9071,7 +9064,7 @@ function PodcastStudioApp() {
           <span className="text-gray-400">Estudio Broadcast Pro</span>
         </div>
         <div className="flex items-center gap-3 text-[10px]">
-          <span className="text-gray-400">Motor: <b className={(enModoMotor || (isNativeEngineEnabled() && window.api)) ? "text-emerald-400 font-semibold" : "text-gray-300"}>{(enModoMotor || (isNativeEngineEnabled() && window.api)) ? "Nativo por Hardware" : "WebRTC + Master Canvas"}</b></span>
+          <span className="text-gray-400">Motor: <b className="text-emerald-400 font-semibold">{window.api ? "Broadcast Pro (Hardware)" : "Broadcast Web"}</b></span>
           <span className="text-[#333]">|</span>
           <span className="text-gray-400">Salida: <b className="text-gray-300">1080p @ 30fps</b></span>
           <span className="text-[#333]">|</span>

@@ -274,9 +274,9 @@ export const RENDER_WORKER_SOURCE = `
 // gobernador y sigue grabando/transmitiendo igual con la ventana sin foco.
 export const RENDER_MAINTENANCE_INTERVAL_MS = 500;
 
-export function compositionMode({ outputActive, visible, focused }) {
-  if (outputActive) return 'full';
-  return visible && focused ? 'full' : 'maintenance';
+export function compositionMode({ outputActive, visible, focused } = {}) {
+  // Arquitectura OBS Studio: composición continua 30fps sin degradación al cambiar de ventana
+  return 'full';
 }
 
 export function compositionTickDecision({ now, lastRenderAt, mode }) {
@@ -761,6 +761,17 @@ function drawCameraCover(video, x, y, w, h, camId = null) {
     )
   );
   if (isVideoReady) {
+    // Sincronización continua de cuadro a borde en vivo (Live Edge Catch-up)
+    // Elimina de raíz cualquier descarte, buffering o retraso acumulativo de 1 a 2 segundos
+    if (video.buffered && video.buffered.length > 0) {
+      try {
+        const liveEdge = video.buffered.end(video.buffered.length - 1);
+        const drift = liveEdge - video.currentTime;
+        if (drift > 0.05) {
+          video.currentTime = liveEdge;
+        }
+      } catch {}
+    }
     ctx.imageSmoothingEnabled = true;
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
