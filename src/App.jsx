@@ -355,14 +355,26 @@ const MasterProgramMonitor = React.memo(function MasterProgramMonitor() {
 // reintento en el escalón inferior.
 async function openProvenUsbStream(deviceId, gumTimeout, tier = '1080p') {
   const constraintsFor = (t) => ({
-    video: { deviceId: { exact: deviceId }, ...USB_OPEN_TIERS[t] },
+    video: deviceId
+      ? { deviceId: { exact: deviceId }, ...(t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : {}) }
+      : (t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : true),
     audio: false,
   });
   try {
     return await gumTimeout(constraintsFor(tier), 6000);
   } catch (err) {
     if (err?.name !== 'OverconstrainedError') throw err;
-    return await gumTimeout(constraintsFor(nextUsbTierDown(tier)), 6000);
+    try {
+      const lowerTier = nextUsbTierDown(tier);
+      return await gumTimeout(constraintsFor(lowerTier), 6000);
+    } catch (err2) {
+      if (err2?.name !== 'OverconstrainedError') throw err2;
+      // Fallback universal: abrir con la resolución nativa soportada por el dispositivo
+      return await gumTimeout({
+        video: deviceId ? { deviceId: { exact: deviceId } } : true,
+        audio: false,
+      }, 6000);
+    }
   }
 }
 
@@ -9059,7 +9071,7 @@ function PodcastStudioApp() {
           <span className="text-gray-400">Estudio Broadcast Pro</span>
         </div>
         <div className="flex items-center gap-3 text-[10px]">
-          <span className="text-gray-400">Motor: <b className="text-gray-300">WebRTC + Master Canvas</b></span>
+          <span className="text-gray-400">Motor: <b className={(enModoMotor || (isNativeEngineEnabled() && window.api)) ? "text-emerald-400 font-semibold" : "text-gray-300"}>{(enModoMotor || (isNativeEngineEnabled() && window.api)) ? "Nativo por Hardware" : "WebRTC + Master Canvas"}</b></span>
           <span className="text-[#333]">|</span>
           <span className="text-gray-400">Salida: <b className="text-gray-300">1080p @ 30fps</b></span>
           <span className="text-[#333]">|</span>
