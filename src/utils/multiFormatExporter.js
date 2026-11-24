@@ -46,7 +46,7 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
     video.crossOrigin = 'anonymous'
     video.playsInline = true
     video.preload = 'auto'
-    video.style.cssText = 'position:fixed;top:0;left:0;width:640px;height:360px;opacity:0.01;pointer-events:none;z-index:1;'
+    video.style.cssText = 'position:fixed;bottom:0;right:0;width:320px;height:180px;opacity:0.05;pointer-events:none;z-index:-10;'
     document.body.appendChild(video)
     const blobUrl = sourceMedia instanceof Blob ? URL.createObjectURL(sourceMedia) : sourceMedia
     video.src = blobUrl
@@ -195,7 +195,22 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
           }
         }
 
-        try { await video.play() } catch { video.muted = true; await video.play().catch(() => {}) }
+        let recorderStarted = false
+        const ensureRecorderStarted = () => {
+          if (!recorderStarted && recorder && recorder.state === 'inactive') {
+            recorderStarted = true
+            try { recorder.start(100) } catch {}
+          }
+        }
+
+        try { 
+          await video.play() 
+          ensureRecorderStarted()
+        } catch { 
+          video.muted = true
+          await video.play().catch(() => {}) 
+          ensureRecorderStarted()
+        }
 
         let lastTime = -1
         let lastTimeMovedAt = performance.now()
@@ -206,6 +221,10 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
               endGraceTimer = setTimeout(finishRecording, END_GRACE_MS)
             }
             return
+          }
+          // Si el navegador pausa el video en segundo plano, forzar reanudación:
+          if (video.paused && !video.ended && !isTerminated && !isAborted) {
+            video.play().catch(() => {})
           }
           if (Math.abs(video.currentTime - lastTime) > 0.01) {
             lastTime = video.currentTime
@@ -285,7 +304,7 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
         }
 
         drawFrame()
-        recorder.start(100)
+        ensureRecorderStarted()
 
         const renderLoop = () => {
           if (isTerminated) return

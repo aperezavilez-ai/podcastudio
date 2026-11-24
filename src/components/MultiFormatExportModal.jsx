@@ -195,7 +195,7 @@ export default function MultiFormatExportModal({
           setConvertingKey(null)
           setTimeout(() => {
             if (typeof onClose === 'function') onClose()
-          }, 1400)
+          }, 3500)
           return
         }
         throw new Error(res?.error || 'No se pudo guardar el formato.');
@@ -235,10 +235,14 @@ export default function MultiFormatExportModal({
       a.href = url
       a.download = filename
       a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1500)
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+      setClipNotice({ 
+        type: 'success', 
+        text: `¡Formato ${preset.label} descargado con éxito!` 
+      })
       setTimeout(() => {
         if (typeof onClose === 'function') onClose()
-      }, 1400)
+      }, 3500)
     } catch (err) {
       if (!cancelRef.current) {
         console.error('Error al exportar formato:', err)
@@ -311,11 +315,11 @@ export default function MultiFormatExportModal({
             a.href = u
             a.download = fn
             a.click()
-            setTimeout(() => URL.revokeObjectURL(u), 1500)
+            setTimeout(() => URL.revokeObjectURL(u), 60000)
           }
         }
         packResults.push({ label: preset.label, ok: true })
-        await new Promise(r => setTimeout(r, 400))
+        await new Promise(r => setTimeout(r, 800))
       } catch (err) {
         if (cancelRef.current) break
         console.error(`Error procesando ${preset.label}:`, err)

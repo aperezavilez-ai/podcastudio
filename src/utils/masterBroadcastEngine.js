@@ -498,7 +498,6 @@ function anyProgramSourceReady() {
 // con cualquiera activa nunca se salta el render.
 function hasTimeVaryingComposition() {
   return !!(
-    (currentState.isTeleprompterPlaying && currentState.teleprompterText) ||
     currentState.showAudioVisualizer ||
     currentState.replayOverlay?.active ||
     currentState.isReplaying ||
@@ -1511,47 +1510,10 @@ function renderFrame() {
     drawReplayOverlay(currentState.replayOverlay, width, height);
   }
 
-  if (currentState.isTeleprompterPlaying && currentState.teleprompterText) {
-    const text = String(currentState.teleprompterText).trim();
-    const fontSize = Math.max(24, Math.min(64, Number(currentState.teleprompterFontSize) || 36));
-    const lineHeight = Math.round(fontSize * 1.42);
-    ctx.save();
-    ctx.font = `700 ${fontSize}px Arial, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    const maxWidth = width - 220;
-    const layoutKey = `${fontSize}:${text}`;
-    if (teleprompterLayoutCache.key !== layoutKey) {
-      const lines = [];
-      let line = '';
-      for (const word of text.split(/\s+/)) {
-        const candidate = line ? `${line} ${word}` : word;
-        if (line && ctx.measureText(candidate).width > maxWidth) {
-          lines.push(line);
-          line = word;
-        } else line = candidate;
-      }
-      if (line) lines.push(line);
-      teleprompterLayoutCache = { key: layoutKey, lines };
-    }
-    const lines = teleprompterLayoutCache.lines;
-    const clipTop = 160;
-    const clipHeight = height - clipTop - 90;
-    ctx.beginPath();
-    ctx.rect(70, clipTop, width - 140, clipHeight);
-    ctx.clip();
-    const elapsed = Math.max(0, (Date.now() - (teleprompterStartedAt || Date.now())) / 1000);
-    const speed = Math.max(0.5, Math.min(6, Number(currentState.teleprompterSpeed) || 2));
-    let y = height - ((elapsed * speed * 28) % (height + lines.length * lineHeight));
-    ctx.fillStyle = '#fff';
-    ctx.shadowColor = 'rgba(0,0,0,.9)';
-    ctx.shadowBlur = 7;
-    for (const item of lines) {
-      ctx.fillText(item, width / 2, y, maxWidth);
-      y += lineHeight;
-    }
-    ctx.restore();
-  }
+  // NOTA: El teleprompter NO se dibuja en el canvas maestro del programa.
+  // La grabación y los 4 formatos exportados capturan switcher, cámaras, logos,
+  // cintillos y música/audio sin el texto del teleprompter.
+  // El teleprompter opera exclusivamente como HUD en la pantalla para los conductores.
 
   // Emisión nativa v2: enviar fotograma crudo RGBA al motor nativo sin recodificar en WebM
   if (isNativeEngineActive && window.api?.nativeEngine) {
