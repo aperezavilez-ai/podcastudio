@@ -4900,14 +4900,16 @@ function PodcastStudioApp() {
           }
         }
 
-        // Obtener la cabecera completa y enviarla a Electron antes de que FFmpeg comience a leer pipe:0
+        // Obtener la cabecera EBML para el backup en memoria.
+        // NO enviar a Electron: MediaRecorder.ondataavailable ya la entrega por handleMasterChunk.
+        // Enviarla dos veces causa que FFmpeg reciba dos cabeceras EBML consecutivas y aborte.
         try {
           const initHeader = await getOrWaitForInitHeader(1200);
           if (initHeader) {
             recordingChunksRef.current.push(initHeader);
-            if (window.api?.sendStreamChunk) {
-              window.api.sendStreamChunk(initHeader);
-            }
+            // IMPORTANTE: NO llamar window.api.sendStreamChunk(initHeader) aquí.
+            // La cabecera ya llega a Electron vía ondataavailable → handleMasterChunk.
+            // Duplicarla provoca "EBML header parsing failed" en FFmpeg y archivos maestros de 0 bytes.
           }
         } catch (e) {}
 
@@ -5029,23 +5031,36 @@ function PodcastStudioApp() {
         isRecordingPausedRef.current = false;
 
         if (window.api) {
+          let diskFailed = false;
           try {
             const flushRes = await window.api.flushRecordingChunks?.();
             if (flushRes && !flushRes.success) throw new Error(flushRes.error || 'FFmpeg no pudo escribir todos los segmentos.');
             stopRes = await window.api.stopRecording();
             if (!stopRes?.success || !stopRes.path) {
-              recordingChunksRef.current = [];
-              showToast('No se pudo finalizar el MP4: ' + (stopRes?.error || 'No se generó un archivo válido.') + (stopRes?.partialPath ? `\nSe conservó un parcial para diagnóstico: ${stopRes.partialPath}` : ''), 'error', 6000);
-              return;
-            }
-            if (stopRes.blackWarning) {
-              showToast('ADVERTENCIA: la grabación finalizada salió en negro (90% o más de fotogramas negros). Revísala antes de usarla; no es un éxito limpio.', 'warning', 9000);
+              diskFailed = true;
+              showToast(
+                'No se pudo finalizar el MP4 en disco: ' +
+                (stopRes?.error || 'No se generó un archivo válido.') +
+                (stopRes?.partialPath ? `\nSe conservó un parcial: ${stopRes.partialPath}` : '') +
+                '\nPuedes descargar tu grabación desde la ventana de exportación.',
+                'error', 8000
+              );
+              // NO borrar chunks, NO hacer return — caer al modal de exportación con el backup en memoria
+            } else {
+              if (stopRes.blackWarning) {
+                showToast('ADVERTENCIA: la grabación finalizada salió en negro (90% o más de fotogramas negros). Revísala antes de usarla; no es un éxito limpio.', 'warning', 9000);
+              }
             }
           } catch (e) {
             logger.warn('Error parando grabación FFmpeg:', e);
-            recordingChunksRef.current = [];
-            showToast('No se pudo finalizar la grabación: ' + (e.message || 'Error desconocido'), 'error', 6000);
-            return;
+            diskFailed = true;
+            showToast(
+              'No se pudo finalizar la grabación en disco: ' +
+              (e.message || 'Error desconocido') +
+              '\nPuedes descargar tu grabación desde la ventana de exportación.',
+              'error', 8000
+            );
+            // NO borrar chunks, NO hacer return — el modal de exportación usa el backup en memoria
           } finally {
             if (!isStreamingRef.current) {
               await stopBroadcastEngine();

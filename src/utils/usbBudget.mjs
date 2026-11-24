@@ -27,10 +27,10 @@
 export const MAX_SIMULTANEOUS_1080P_USB = 2;
 
 export const USB_OPEN_TIERS = {
-  '2160p': { width: { ideal: 3840, min: 2560 }, height: { ideal: 2160, min: 1440 }, frameRate: { ideal: 30, min: 25 } },
-  '1440p': { width: { ideal: 2560, min: 1920 }, height: { ideal: 1440, min: 1080 }, frameRate: { ideal: 30, min: 25 } },
-  '1080p': { width: { ideal: 1920, min: 1280 }, height: { ideal: 1080, min: 720 }, frameRate: { ideal: 30, min: 24 } },
-  '720p': { width: { ideal: 1280, min: 960 }, height: { ideal: 720, min: 540 }, frameRate: { ideal: 30, min: 24 } },
+  '2160p': { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
+  '1440p': { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } },
+  '1080p': { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+  '720p': { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
   '480p': { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
 };
 

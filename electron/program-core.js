@@ -394,8 +394,8 @@ function createProgramCore(deps) {
     const masterRate = fmtKbps(profile.masterBitrateBps);
     return {
       args: [
-        '-probesize', '5M',
-        '-analyzeduration', '2000000',
+        '-probesize', '1M',
+        '-analyzeduration', '1000000',
         '-flags', 'low_delay',
         '-fflags', '+discardcorrupt+nobuffer',
         '-f', 'webm', '-i', 'pipe:0',
@@ -1319,11 +1319,17 @@ function createProgramCore(deps) {
           } else if (webmHeaderBuffer) {
             writeIntake(encoderProc, webmHeaderBuffer, 0);
             encoderProc._needsWebmHeader = false;
+            writeIntake(encoderProc, buf, 0);
+            return;
           } else {
             // Aún no tenemos cabecera EBML para iniciar FFmpeg:
             // Descartar fragmentos intermedios para no corromper la entrada de FFmpeg
             return;
           }
+        }
+        // Si FFmpeg ya recibió su cabecera y llega otra cabecera EBML repetida, ignorarla para no corromper el demuxer
+        if (isEbml) {
+          return;
         }
         writeIntake(encoderProc, buf, 0);
       }
