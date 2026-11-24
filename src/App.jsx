@@ -460,11 +460,12 @@ function PodcastStudioApp() {
 
   const [isRightPanelOpen, setIsRightPanelOpen] = useState(true);
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
+  const [activePanel, setActivePanel] = useState('');
   const togglePanel = (panel) => {
     if (panel === 'audio_routing' && typeof refreshAudioInputDevices === 'function') {
       refreshAudioInputDevices();
     }
-    setActivePanel(activePanel === panel ? '' : panel);
+    setActivePanel(prev => prev === panel ? '' : panel);
   };
   const [voiceEffect, setVoiceEffect] = useState('normal');
   const [voiceTarget, setVoiceTarget] = useState('all'); // 'all' | 'master'
