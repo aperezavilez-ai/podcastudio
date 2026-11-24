@@ -8,7 +8,6 @@ export const SOCIAL_PRESETS_EXPORT = [
 ]
 
 async function resolveVideoDuration(video, fallbackDuration = 0) {
-  if (fallbackDuration && Number.isFinite(fallbackDuration) && fallbackDuration > 0) return fallbackDuration
   if (Number.isFinite(video.duration) && video.duration > 0) return video.duration
   return new Promise((resolve) => {
     let resolved = false
@@ -16,16 +15,21 @@ async function resolveVideoDuration(video, fallbackDuration = 0) {
       if (resolved) return
       resolved = true
       video.removeEventListener('seeked', onSeeked)
-      video.currentTime = 0
+      video.removeEventListener('durationchange', onDurationChange)
+      try { video.currentTime = 0 } catch {}
       resolve(d > 0 ? d : (fallbackDuration || 60))
+    }
+    const onDurationChange = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) done(video.duration)
     }
     const onSeeked = () => {
       const d = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : fallbackDuration
       done(d)
     }
+    video.addEventListener('durationchange', onDurationChange)
     video.addEventListener('seeked', onSeeked, { once: true })
     try { video.currentTime = 1e101 } catch { done(fallbackDuration || 60) }
-    setTimeout(() => done(fallbackDuration || 60), 600)
+    setTimeout(() => done(fallbackDuration || 60), 800)
   })
 }
 
@@ -50,20 +54,29 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
     let recorder = null
     let animId = null
     let isTerminated = false
+    let isAborted = false
+    let isSettled = false
     let audioCtx = null
     let endGraceStartMs = null
+    let endGraceTimer = null
+    let stallInterval = null
+    let stopWatchdog = null
     const END_GRACE_MS = 350
 
     const cleanup = () => {
       isTerminated = true
+      if (endGraceTimer) { clearTimeout(endGraceTimer); endGraceTimer = null }
+      if (stallInterval) { clearInterval(stallInterval); stallInterval = null }
+      if (stopWatchdog) { clearTimeout(stopWatchdog); stopWatchdog = null }
       if (animId) {
         if ('cancelVideoFrameCallback' in video) { try { video.cancelVideoFrameCallback(animId) } catch {} }
         cancelAnimationFrame(animId)
+        animId = null
       }
       try { video.pause() } catch {}
       video.src = ''
       video.remove()
-      if (audioCtx) { try { audioCtx.close() } catch {} }
+      if (audioCtx) { try { audioCtx.close() } catch {} audioCtx = null }
       if (blobUrl.startsWith('blob:') && sourceMedia instanceof Blob) URL.revokeObjectURL(blobUrl)
     }
 
@@ -120,37 +133,95 @@ export async function convertVideoToFormat(sourceMedia, targetFormat = '9:16', o
         const chunks = []
         recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data) }
 
-        if (options.abortSignal) {
-          options.abortSignal.addEventListener('abort', () => {
-            finishRecording(); cleanup(); reject(new Error('Exportación cancelada'))
-          })
-        }
-
-        recorder.onstop = async () => {
+        const finalizeBlob = async () => {
+          if (isSettled || isAborted) return
+          isSettled = true
+          if (stopWatchdog) { clearTimeout(stopWatchdog); stopWatchdog = null }
           let rawBlob = new Blob(chunks, { type: mimeType })
-          if (!mimeType.includes('mp4')) {
-            const durMs = Math.max(1000, Math.round((duration || hintDuration || 1) * 1000))
-            try { rawBlob = await fixWebmDuration(rawBlob, durMs) } catch (e) {}
+          if (!mimeType.includes('mp4') && rawBlob.size > 0) {
+            const actualDur = (Number.isFinite(video.duration) && video.duration > 0) ? video.duration : (duration || hintDuration || 1)
+            const durMs = Math.max(1000, Math.round(actualDur * 1000))
+            try {
+              rawBlob = await Promise.race([
+                fixWebmDuration(rawBlob, durMs),
+                new Promise((res) => setTimeout(() => res(rawBlob), 5000)),
+              ])
+            } catch (e) {}
           }
+          onProgress(100)
           cleanup()
           resolve(rawBlob)
         }
 
-        const finishRecording = () => {
-          if (isTerminated) return
-          isTerminated = true
-          if (recorder && recorder.state === 'recording') { onProgress(100); recorder.stop() }
+        if (options.abortSignal) {
+          if (options.abortSignal.aborted) {
+            isAborted = true
+            cleanup()
+            reject(new Error('Exportación cancelada'))
+            return
+          }
+          options.abortSignal.addEventListener('abort', () => {
+            isAborted = true
+            try { if (recorder && recorder.state === 'recording') recorder.stop() } catch {}
+            cleanup()
+            reject(new Error('Exportación cancelada'))
+          }, { once: true })
         }
 
-        video.onended = () => { endGraceStartMs = performance.now() }
+        recorder.onstop = finalizeBlob
+
+        const finishRecording = () => {
+          if (isTerminated || isAborted) return
+          isTerminated = true
+          if (endGraceTimer) { clearTimeout(endGraceTimer); endGraceTimer = null }
+          if (stallInterval) { clearInterval(stallInterval); stallInterval = null }
+          onProgress(100)
+          if (recorder && recorder.state === 'recording') {
+            stopWatchdog = setTimeout(finalizeBlob, 5000)
+            try {
+              recorder.stop()
+            } catch {
+              finalizeBlob()
+            }
+          } else {
+            finalizeBlob()
+          }
+        }
+
+        video.onended = () => {
+          if (endGraceStartMs === null) endGraceStartMs = performance.now()
+          if (!endGraceTimer && !isTerminated) {
+            endGraceTimer = setTimeout(finishRecording, END_GRACE_MS)
+          }
+        }
 
         try { await video.play() } catch { video.muted = true; await video.play().catch(() => {}) }
 
+        let lastTime = -1
+        let lastTimeMovedAt = performance.now()
+        stallInterval = setInterval(() => {
+          if (isTerminated || isAborted) return
+          if (video.ended || (duration > 1 && video.currentTime >= duration - 0.05)) {
+            if (!endGraceTimer) {
+              endGraceTimer = setTimeout(finishRecording, END_GRACE_MS)
+            }
+            return
+          }
+          if (Math.abs(video.currentTime - lastTime) > 0.01) {
+            lastTime = video.currentTime
+            lastTimeMovedAt = performance.now()
+          } else if (lastTime > 0 && performance.now() - lastTimeMovedAt > 4000) {
+            // El reproductor se quedó atascado antes de llegar al final: cerrar limpiamente
+            finishRecording()
+          }
+        }, 500)
+
         const drawFrame = () => {
-          if (isTerminated) return
+          if (isTerminated || isAborted) return
           const reachedEnd = video.ended || (duration > 1 && video.currentTime >= duration)
           if (reachedEnd) {
             if (endGraceStartMs === null) endGraceStartMs = performance.now()
+            if (!endGraceTimer) endGraceTimer = setTimeout(finishRecording, END_GRACE_MS)
             if (performance.now() - endGraceStartMs >= END_GRACE_MS) { finishRecording(); return }
           }
 

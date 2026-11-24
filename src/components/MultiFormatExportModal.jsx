@@ -137,6 +137,7 @@ export default function MultiFormatExportModal({
   }, []);
 
   const cancelRef = useRef(false)
+  const abortControllerRef = useRef(null)
 
   const toggleKey = (key) => {
     setSelectedKeys(prev => {
@@ -159,6 +160,8 @@ export default function MultiFormatExportModal({
 
   const handleCancelExport = () => {
     cancelRef.current = true
+    try { abortControllerRef.current?.abort() } catch {}
+    abortControllerRef.current = null
     setConvertingKey(null)
     setPackProgress(null)
     setProgress(0)
@@ -166,6 +169,7 @@ export default function MultiFormatExportModal({
 
   const handleDownloadSingle = async (preset) => {
     cancelRef.current = false
+    abortControllerRef.current = new AbortController()
     setConvertingKey(preset.key)
     setProgress(0)
     try {
@@ -217,6 +221,7 @@ export default function MultiFormatExportModal({
           mode: cropMode,
           duration: recording.duration,
           onProgress: (pct) => setProgress(pct),
+          abortSignal: abortControllerRef.current?.signal,
         })
       }
 
@@ -230,7 +235,7 @@ export default function MultiFormatExportModal({
       a.href = url
       a.download = filename
       a.click()
-      URL.revokeObjectURL(url)
+      setTimeout(() => URL.revokeObjectURL(url), 1500)
       setTimeout(() => {
         if (typeof onClose === 'function') onClose()
       }, 1400)
@@ -240,6 +245,7 @@ export default function MultiFormatExportModal({
         setClipNotice({ type: 'error', text: err?.message ? `Error al exportar ${preset.label}: ${err.message}` : ('Hubo un error al reencuadrar el video para ' + preset.label) })
       }
     } finally {
+      abortControllerRef.current = null
       setConvertingKey(null)
       setProgress(0)
     }
@@ -250,6 +256,7 @@ export default function MultiFormatExportModal({
     if (presetsToExport.length === 0) return
 
     cancelRef.current = false
+    abortControllerRef.current = new AbortController()
     const packResults = []
     const total = presetsToExport.length
     for (let i = 0; i < total; i++) {
@@ -290,6 +297,7 @@ export default function MultiFormatExportModal({
               mode: cropMode,
               duration: recording.duration,
               onProgress: (pct) => setProgress(pct),
+              abortSignal: abortControllerRef.current?.signal,
             })
           }
 
@@ -303,15 +311,24 @@ export default function MultiFormatExportModal({
             a.href = u
             a.download = fn
             a.click()
-            URL.revokeObjectURL(u)
+            setTimeout(() => URL.revokeObjectURL(u), 1500)
           }
         }
         packResults.push({ label: preset.label, ok: true })
         await new Promise(r => setTimeout(r, 400))
       } catch (err) {
+        if (cancelRef.current) break
         console.error(`Error procesando ${preset.label}:`, err)
         packResults.push({ label: preset.label, ok: false, error: err?.message || String(err) })
       }
+    }
+
+    abortControllerRef.current = null
+
+    if (cancelRef.current) {
+      setPackProgress(null)
+      setProgress(0)
+      return
     }
 
     // El aviso final dice la verdad: antes se anunciaba éxito total aunque
