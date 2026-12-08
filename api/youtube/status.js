@@ -26,7 +26,7 @@ export default async function handler(req, res) {
 
   const db = getSupabaseAdmin()
   const { data } = await db.from('youtube_connections')
-    .select('channel_id, channel_title, updated_at')
+    .select('channel_id, channel_title, updated_at, refresh_token')
     .eq('user_id', user.id)
     .maybeSingle()
 

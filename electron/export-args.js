@@ -118,7 +118,17 @@ function buildExportArgs(opciones) {
   const f = filtroParaFormato(o.formatKey, mode);
   const es16x9 = o.formatKey === '16:9' || o.formatKey === '16:9_yt';
   const mismaMedida = o.sourceWidth === f.width && o.sourceHeight === f.height;
+  const coverPath = o.coverPath || null;
   if (es16x9 && mode === 'smart-crop' && mismaMedida) {
+    if (coverPath) {
+      // COPIA con portada: remux de los flujos del máster + la imagen
+      // como flujo de vídeo 1 con disposición attached_pic.
+      return {
+        args: ['-y', '-i', o.sourcePath, '-i', coverPath, '-map', '0:v', '-map', '0:a?', '-map', '1:v', '-c', 'copy', '-disposition:v:1', 'attached_pic', '-movflags', '+faststart', o.outPath],
+        filter: '', useComplex: false, suffix: f.suffix, width: f.width, height: f.height,
+        copy: true, codecKey: 'copy|faststart|cover',
+      };
+    }
     return {
       args: ['-y', '-i', o.sourcePath, '-c', 'copy', '-movflags', '+faststart', o.outPath],
       filter: '', useComplex: false, suffix: f.suffix, width: f.width, height: f.height,
@@ -128,12 +138,22 @@ function buildExportArgs(opciones) {
   const encoder = FFMPEG_ENCODER_LADDER.includes(o.encoder) ? o.encoder : 'libx264';
   const kbps = bitrateKbpsParaTamano(f.width, f.height);
   const args = ['-y', '-i', o.sourcePath];
+  if (coverPath) args.push('-i', coverPath);
   if (f.useComplex) {
     args.push('-filter_complex', f.filter, '-map', '[vout]', '-map', '0:a?');
   } else {
     args.push('-vf', f.filter, '-map', '0:v', '-map', '0:a?');
   }
-  const codecArgs = [...argsDeCodificador(encoder, kbps), '-pix_fmt', 'yuv420p'];
+  if (coverPath) args.push('-map', '1:v');
+  let codecArgs = [...argsDeCodificador(encoder, kbps), '-pix_fmt', 'yuv420p'];
+  if (coverPath) {
+    // Con portada, el codificador y el formato de píxel se ciñen al flujo
+    // de vídeo 0 (el programa); el flujo 1 es la imagen, que se copia tal
+    // cual y se marca attached_pic. Sin calificar, -c:v tocaría también
+    // la portada y la re-codificaría como vídeo.
+    codecArgs = codecArgs.map((a) => (a === '-c:v' ? '-c:v:0' : a === '-pix_fmt' ? '-pix_fmt:v:0' : a));
+    codecArgs.push('-c:v:1', 'copy', '-disposition:v:1', 'attached_pic');
+  }
   args.push(
     ...codecArgs,
     '-c:a', 'copy',
@@ -143,7 +163,7 @@ function buildExportArgs(opciones) {
   return {
     args, filter: f.filter, useComplex: f.useComplex, suffix: f.suffix,
     width: f.width, height: f.height, copy: false,
-    codecKey: `${encoder}|br${kbps}|yuv420p|audio-copy|faststart`,
+    codecKey: `${encoder}|br${kbps}|yuv420p|audio-copy|faststart${coverPath ? '|cover' : ''}`,
   };
 }
 

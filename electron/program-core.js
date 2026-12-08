@@ -421,7 +421,7 @@ function createProgramCore(deps) {
     if (encoderProc) return true;
     if (!mode) return false;
     if (encoderStarting) return encoderStarting;
-    encoderStarting = (async () => {
+    const startingPromise = (async () => {
       if (mode === 'webm') {
         encoderLabel = await sessionEncoder.getEncoder();
       } else {
@@ -463,10 +463,18 @@ function createProgramCore(deps) {
         encoderProc = null;
         if (!encoderIntentionalStop) handleEncoderDown(code);
       });
-      encoderStarting = null;
       return true;
     })();
-    return encoderStarting;
+    // La promesa de arranque se publica y se limpia a sí misma al
+    // asentarse. Antes el cuerpo (sin ningún await en modo webcodecs)
+    // ponía encoderStarting=null de forma síncrona y DESPUÉS la
+    // asignación externa guardaba la promesa ya resuelta para siempre:
+    // tras la primera parada, ensureEncoder devolvía ese «true» pegado
+    // sin lanzar ningún FFmpeg y cada chunk se descartaba en silencio.
+    encoderStarting = startingPromise;
+    const clearStarting = () => { if (encoderStarting === startingPromise) encoderStarting = null; };
+    startingPromise.then(clearStarting, clearStarting);
+    return startingPromise;
   }
 
   function parseEncoderTelemetry(text) {

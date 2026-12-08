@@ -129,7 +129,12 @@ class FlvGateScanner {
   }
 
   gatePassed() {
-    return this.headerOk && this.gotVideoSeq && this.sawKeyframe && this.totalBytes >= GATE_MIN_BYTES;
+    // La compuerta exige TAMBIÉN la secuencia de audio (AAC): sin ella, un
+    // lector que se une en un keyframe recibe etiquetas AAC sin cabecera
+    // de secuencia (indecodificables: silencio) y una grabación muda se
+    // declaraba válida. El programa de PodcastStudio SIEMPRE lleva audio;
+    // un flujo sin secuencia de audio no es un flujo de programa válido.
+    return this.headerOk && this.gotVideoSeq && this.gotAudioSeq && this.sawKeyframe && this.totalBytes >= GATE_MIN_BYTES;
   }
 
   latestKeyframe() {
@@ -436,8 +441,8 @@ function validateMasterFile({ filePath, ffmpegPath, spawnImpl } = {}) {
       keyframes: scanner.keyframes.length, bytes: statSize,
     };
     if (!ffmpegPath) {
-      const ok = scanner.headerOk && scanner.gotVideoSeq && scanner.keyframes.length >= 1;
-      resolve({ ...base, ok, error: ok ? null : 'El archivo no supera la validación FLV (cabecera/secuencia/keyframe).', stderrTail: '' });
+      const ok = scanner.headerOk && scanner.gotVideoSeq && scanner.gotAudioSeq && scanner.keyframes.length >= 1;
+      resolve({ ...base, hasAudio: scanner.gotAudioSeq, ok, error: ok ? null : 'El archivo no supera la validación FLV (cabecera/secuencia de vídeo/secuencia de audio/keyframe).', stderrTail: '' });
       return;
     }
     let proc;
@@ -463,10 +468,16 @@ function validateMasterFile({ filePath, ffmpegPath, spawnImpl } = {}) {
         const fm = videoLine.match(/([\d.]+)\s*fps/);
         if (fm) fpsNominal = parseFloat(fm[1]);
       }
-      const ok = scanner.headerOk && scanner.gotVideoSeq && scanner.keyframes.length >= 1 && !!videoLine;
+      const audioLine = (stderr.match(/Stream[^\n]*Audio:[^\n]*/) || [null])[0];
+      const hasAudio = !!audioLine && scanner.gotAudioSeq;
+      const ok = scanner.headerOk && scanner.gotVideoSeq && scanner.keyframes.length >= 1 && !!videoLine && hasAudio;
       resolve({
-        ...base, codec, width, height, fpsNominal, ok,
-        error: ok ? null : 'El archivo no supera la validación (cabecera/secuencia/keyframe o sin stream de vídeo detectable).',
+        ...base, codec, width, height, fpsNominal, hasAudio, ok,
+        error: ok ? null : (!videoLine
+          ? 'El archivo no supera la validación (cabecera/secuencia/keyframe o sin stream de vídeo detectable).'
+          : !hasAudio
+            ? 'El archivo no tiene pista de audio válida: un máster de PodcastStudio sin audio NO es válido.'
+            : 'El archivo no supera la validación (cabecera/secuencia/keyframe).'),
         stderrTail: stderr.slice(-2000),
       });
     });

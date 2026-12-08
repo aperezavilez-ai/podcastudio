@@ -2594,6 +2594,18 @@ function PodcastStudioApp() {
   useEffect(() => {
     if (!isRecording && !isStreaming) nativeSessionProgramRef.current = null;
   }, [isRecording, isStreaming]);
+  // Vigilante del candado: si durante la sesión nativa la cámara activa
+  // se mueve (tally, clic, mando), se revierte a la que el motor tomó al
+  // iniciar y se avisa. La ref y el armado existían; este efecto —el que
+  // de verdad vigila— se había perdido y el candado no actuaba nunca.
+  useEffect(() => {
+    const locked = nativeSessionProgramRef.current;
+    if (!locked) return;
+    if (!isRecording && !isStreaming) return;
+    if (activeCam === locked) return;
+    setActiveCam(locked);
+    setNativeNotice('Durante la sesión nativa la cámara de programa no cambia: es la que el motor tomó al iniciar. Detén la sesión para cambiarla.');
+  }, [activeCam, isRecording, isStreaming]);
   const [streamDestStatuses, setStreamDestStatuses] = useState({});
   const streamDestStatusesRef = useRef({});
   const [isStreamStarting, setIsStreamStarting] = useState(false);

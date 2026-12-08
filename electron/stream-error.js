@@ -38,4 +38,24 @@ const STREAM_ERROR_USER_MESSAGES = {
   unknown: 'La transmisión falló por un motivo no identificado: el detalle técnico quedó en el registro de transmisión.',
 };
 
-module.exports = { classifyStreamError, STREAM_ERROR_USER_MESSAGES };
+// Redacción de URLs RTMP/RTMPS en texto libre (registros, errores, stderr
+// de FFmpeg/GStreamer): la clave de transmisión es el último segmento de
+// la ruta (y cualquier query). Se conserva esquema, host y el primer
+// segmento (p. ej. /live2) para que el registro siga siendo diagnosticable,
+// y se oculta todo lo demás. Función pura: la aplica el ÚNICO sumidero de
+// registro (appendStreamLog en main.js) para que ninguna vía —núcleo,
+// motor nativo o errores de arranque— pueda filtrar una clave a disco.
+function redactStreamText(text) {
+  return String(text || '').replace(/rtmps?:\/\/[^\s'"<>]+/gi, (raw) => {
+    try {
+      const u = new URL(raw);
+      const segments = u.pathname.split('/').filter(Boolean);
+      const kept = segments.length ? `/${segments[0]}` : '';
+      return `${u.protocol}//${u.host}${kept}/[clave oculta]`;
+    } catch (e) {
+      return '[URL RTMP oculta]';
+    }
+  });
+}
+
+module.exports = { classifyStreamError, STREAM_ERROR_USER_MESSAGES, redactStreamText };

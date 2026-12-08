@@ -28,7 +28,7 @@ try { if (fs.existsSync(readySignalPath)) fs.unlinkSync(readySignalPath); } catc
 const { setupNativeEngineIPC } = require('./media-engine/bridge');
 const { computeExportSignature, siblingSuffixFor } = require('./export-signature');
 const { buildExportArgs, probeExportEncoder, filtroParaFormato } = require('./export-args');
-const { classifyStreamError, STREAM_ERROR_USER_MESSAGES } = require('./stream-error');
+const { classifyStreamError, STREAM_ERROR_USER_MESSAGES, redactStreamText } = require('./stream-error');
 const { formatDiagLine, createPingAggregator } = require('./ventana-diag-core');
 const { createStreamEncoderSession } = require('./stream-encoder');
 const exportEncodeSignatures = new Map(); // firma de encode -> ruta ya codificada (dedupe FB/YT)
@@ -2339,10 +2339,30 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     const outFilename = `${baseName}_${suffix}.mp4`;
     const outPath = path.join(projectDir, outFilename);
 
+    // Portada (v3.4.6): la miniatura del preset viaja como coverDataUrl y
+    // se escribe a un temporal para entrar como segunda entrada de
+    // FFmpeg (attached_pic vía buildExportArgs). Antes el handler la
+    // recibía y la ignoraba: los exportados salían sin portada y sin
+    // error. El temporal se limpia en TODA salida del handler.
+    let coverPath = null;
+    const limpiarCoverTemporal = () => {
+      if (coverPath) { try { fs.unlinkSync(coverPath); } catch (e) {} coverPath = null; }
+    };
+    if (coverDataUrl) {
+      const coverMatch = /^data:image\/(jpeg|png);base64,(.+)$/.exec(String(coverDataUrl));
+      if (coverMatch) {
+        const coverExt = coverMatch[1] === 'png' ? 'png' : 'jpg';
+        coverPath = path.join(os.tmpdir(), `cover-${Date.now()}-${Math.floor(Math.random() * 1e9)}.${coverExt}`);
+        try { fs.writeFileSync(coverPath, Buffer.from(coverMatch[2], 'base64')); }
+        catch (e) { coverPath = null; }
+      }
+    }
+
     // Construcción pura de argumentos para exportación según la escalera de hardware
     const built = buildExportArgs({
       sourcePath, outPath, formatKey, cropMode: mode,
       encoder: getExportEncoder(), sourceWidth, sourceHeight,
+      coverPath,
     });
     const args = built.args;
 
@@ -2370,6 +2390,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
             mainWindow.webContents.send('export-progress', { formatKey, percent: 100 });
           }
           console.log(`[Export] Dedupe: ${outFilename} copiado desde ${path.basename(dedupeSource)} (mismos parámetros).`);
+          limpiarCoverTemporal();
           return resolve({ success: true, path: outPath, dedupedFrom: dedupeSource });
         } catch (e) {
           console.warn('[Export] Dedupe falló, se codifica normalmente:', e.message);
@@ -2402,6 +2423,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     });
 
     convertProc.on('close', (code) => {
+      limpiarCoverTemporal();
       if (code === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
         exportEncodeSignatures.set(exportSig, outPath);
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2415,6 +2437,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
     });
 
     convertProc.on('error', (err) => {
+      limpiarCoverTemporal();
       resolve({ success: false, error: `No se pudo iniciar proceso FFmpeg: ${err.message}` });
     });
   });
@@ -2818,7 +2841,11 @@ function appendStreamLog(line) {
   try {
     const logPath = path.join(app.getPath('userData'), 'logs', 'streaming.log');
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`);
+    // TODA línea que llega a disco pasa por la redacción RTMP: este es el
+    // único sumidero del registro de transmisión (núcleo, motor nativo y
+    // errores de arranque escriben a través de él), así ninguna clave de
+    // transmisión puede quedar en texto plano en streaming.log.
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${redactStreamText(line)}\n`);
   } catch (e) {}
 }
 

@@ -55,12 +55,12 @@ const audioPayload = Buffer.from([0xaf, 0x01, 0x22, 0x33]);
 // Flujo sintético completo: cabecera + secuencias + keyframe + suficientes
 // interframes para superar el mínimo de la compuerta. Devuelve también el
 // offset y el timestamp del keyframe.
-function syntheticStream({ withSeq = true, withKeyframe = true, frames = 260 } = {}) {
+function syntheticStream({ withSeq = true, withAudioSeq = true, withKeyframe = true, frames = 260 } = {}) {
   const parts = [flvHeader()];
   let offset = 13;
   if (withSeq) {
     parts.push(flvTag(9, 0, avcSeqPayload)); offset += 11 + avcSeqPayload.length + 4;
-    parts.push(flvTag(8, 0, aacSeqPayload)); offset += 11 + aacSeqPayload.length + 4;
+    if (withAudioSeq) { parts.push(flvTag(8, 0, aacSeqPayload)); offset += 11 + aacSeqPayload.length + 4; }
   }
   const keyframeOffset = offset;
   const keyframeTs = 2000;
@@ -120,6 +120,12 @@ test('scanner: la compuerta exige cabecera, secuencia de vídeo, keyframe y mín
   noSeq.push(syntheticStream({ withSeq: false }).buf);
   assert.equal(noSeq.sawKeyframe, true);
   assert.equal(noSeq.gatePassed(), false, 'sin secuencia de vídeo no hay compuerta');
+
+  const noAudioSeq = new FlvGateScanner();
+  noAudioSeq.push(syntheticStream({ withAudioSeq: false }).buf);
+  assert.equal(noAudioSeq.gotVideoSeq, true);
+  assert.equal(noAudioSeq.gotAudioSeq, false);
+  assert.equal(noAudioSeq.gatePassed(), false, 'sin secuencia de audio NO hay compuerta: un flujo mudo no es flujo de programa válido');
 
   const tooSmall = new FlvGateScanner();
   tooSmall.push(Buffer.concat([flvHeader(), flvTag(9, 0, avcSeqPayload), flvTag(9, 100, keyPayload)]));
@@ -256,11 +262,14 @@ test('validateMasterFile: valida un FLV real de FFmpeg y mide su fps', { timeout
   const filePath = path.join(tmp, 'real.flv');
   const gen = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error',
     '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-shortest',
     '-f', 'flv', '-y', filePath], { encoding: 'utf8' });
   assert.equal(gen.status, 0, `el generador debió salir limpio: ${gen.stderr?.slice(0, 200)}`);
   const verdict = await validateMasterFile({ filePath, ffmpegPath, spawnImpl: (await import('node:child_process')).spawn });
   assert.equal(verdict.ok, true, JSON.stringify(verdict));
+  assert.equal(verdict.hasAudio, true, 'el máster válido declara su pista de audio');
   assert.equal(verdict.codec, 'h264');
   assert.equal(verdict.width, 320);
   assert.equal(verdict.height, 240);
@@ -270,5 +279,22 @@ test('validateMasterFile: valida un FLV real de FFmpeg y mide su fps', { timeout
   assert.ok(verdict.fpsMeasured > 24 && verdict.fpsMeasured < 36, `fps medido razonable: ${verdict.fpsMeasured}`);
   assert.ok(verdict.durationSec > 1.5, `duración medida: ${verdict.durationSec}`);
   assert.equal(verdict.bytes, fs.statSync(filePath).size);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('validateMasterFile: un FLV SOLO de vídeo NO es válido (sin audio no hay máster)', { timeout: 60000 }, async (t) => {
+  const ffmpegPath = resolveFfmpeg();
+  if (!ffmpegPath) { t.skip('sin FFmpeg ejecutable (ni ffmpeg-static ni /usr/bin/ffmpeg)'); return; }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-master-mute-'));
+  const filePath = path.join(tmp, 'mudo.flv');
+  const gen = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p',
+    '-f', 'flv', '-y', filePath], { encoding: 'utf8' });
+  assert.equal(gen.status, 0, `el generador debió salir limpio: ${gen.stderr?.slice(0, 200)}`);
+  const verdict = await validateMasterFile({ filePath, ffmpegPath, spawnImpl: (await import('node:child_process')).spawn });
+  assert.equal(verdict.hasAudio, false);
+  assert.equal(verdict.ok, false, 'un máster sin audio jamás se declara bueno');
+  assert.match(verdict.error, /audio/i);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

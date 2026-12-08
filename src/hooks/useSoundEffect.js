@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { playBroadcastSfx, stopBroadcastSfx, getBroadcastAudioContext } from '../utils/masterBroadcastEngine.js'
+import { MUSIC_SFX } from '../config/musicTracks.js'
 
 export function useSoundEffect() {
   const stopRef = useRef(null)
@@ -19,8 +20,24 @@ export function useSoundEffect() {
     setPlayingId(null)
   }, [])
 
-  const playSfx = useCallback(async (sfx) => {
-    if (!sfx?.url) return
+  const playSfx = useCallback(async (sfxOrId) => {
+    // Contrato único: playSfx acepta el objeto efecto O su id (string).
+    // El teclado numérico y el panel de atajos siempre pasaron el id y el
+    // efecto retornaba en silencio (sfx?.url sobre un string), así que
+    // esos caminos NUNCA sonaban. Aquí el id se resuelve contra el
+    // catálogo, y un id inexistente se DECLARA como error visible en vez
+    // de tragarse: ningún efecto falla en silencio.
+    const sfx = typeof sfxOrId === 'string'
+      ? MUSIC_SFX.find((s) => s.id === sfxOrId)
+      : (sfxOrId && !sfxOrId.url && sfxOrId.id
+        ? (MUSIC_SFX.find((s) => s.id === sfxOrId.id) || sfxOrId)
+        : sfxOrId)
+    if (!sfx?.url) {
+      setError(typeof sfxOrId === 'string'
+        ? `El efecto «${sfxOrId}» no existe en el catálogo de efectos.`
+        : 'Efecto de sonido no válido.')
+      return
+    }
 
     // Desbloquear AudioContext sincrónicamente dentro del clic del usuario
     try {
