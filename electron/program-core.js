@@ -194,6 +194,48 @@ function sleepMs(ms) {
 //   onSelfTestResult(result), onSelfTestFlowNeeded(),
 // }
 // ----------------------------------------------------------------------------
+// Fase 3 (cierre de raíz): la promesa se asienta por TODAS las vías de
+// muerte del tubo, no solo por 'drain'. La versión anterior esperaba
+// únicamente 'drain' cuando write() devolvía false; si el proceso
+// moría en ese instante (en Windows, al matar el FFmpeg del destino,
+// ni el callback de escritura ni 'drain' llegan jamás), la promesa
+// quedaba pendiente para siempre: el lector del destino nunca salía
+// de su await, removeAllDestinations esperaba una cola congelada y
+// el proceso anfitrión no cerraba («Promise resolution is still
+// pending but the event loop has already resolved» en la batería
+// program-core sobre Windows, 313 s con las 8 pruebas en verde).
+function writeWithBackpressure(stream, buf, proc) {
+  return new Promise((resolve, reject) => {
+    if (!stream || stream.destroyed) { reject(new Error('stdin no disponible')); return; }
+    let settled = false;
+    const onDrain = () => done();
+    const onStreamError = (e) => done(e instanceof Error ? e : new Error('error en stdin'));
+    const onStreamClose = () => done(new Error('stdin cerrado antes de drenar'));
+    const onProcClose = () => done(new Error('el proceso se cerro antes de drenar'));
+    const cleanup = () => {
+      try { stream.off('drain', onDrain); } catch (e) {}
+      try { stream.off('error', onStreamError); } catch (e) {}
+      try { stream.off('close', onStreamClose); } catch (e) {}
+      if (proc) { try { proc.off('close', onProcClose); } catch (e) {} }
+    };
+    const done = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err); else resolve();
+    };
+    try {
+      const ok = stream.write(buf, (err) => { if (err) done(err); });
+      if (ok) { done(); return; }
+      stream.once('drain', onDrain);
+      stream.once('error', onStreamError);
+      stream.once('close', onStreamClose);
+      if (proc) proc.once('close', onProcClose);
+    } catch (e) { done(e); }
+  });
+}
+
+
 function createProgramCore(deps) {
   const {
     ffmpegPath,
@@ -334,7 +376,7 @@ function createProgramCore(deps) {
   function enqueueWrite(consumer, buf) {
     consumer.queuedBytes += buf.length;
     consumer.writeQueue = consumer.writeQueue
-      .then(() => writeWithBackpressure(consumer.proc.stdin, buf))
+      .then(() => writeWithBackpressure(consumer.proc.stdin, buf, consumer.proc))
       .then(() => { consumer.queuedBytes -= buf.length; consumer.bytesWritten = (consumer.bytesWritten || 0) + buf.length; })
       .catch((error) => {
         consumer.queuedBytes -= buf.length;
@@ -343,18 +385,6 @@ function createProgramCore(deps) {
     return consumer.writeQueue;
   }
 
-  function writeWithBackpressure(stream, buf) {
-    return new Promise((resolve, reject) => {
-      if (!stream || stream.destroyed) { reject(new Error('stdin no disponible')); return; }
-      let settled = false;
-      const done = (err) => { if (!settled) { settled = true; err ? reject(err) : resolve(); } };
-      try {
-        const ok = stream.write(buf, (err) => { if (err) done(err); });
-        if (ok) done();
-        else stream.once('drain', () => done());
-      } catch (e) { done(e); }
-    });
-  }
 
   // stderr observable (v3): TODAS las líneas de un proceso pasan por
   // log(...) con prefijo identificativo, excepto las de progreso
@@ -399,7 +429,7 @@ function createProgramCore(deps) {
         '-flags', 'low_delay',
         '-fflags', '+discardcorrupt+nobuffer',
         '-f', 'webm', '-i', 'pipe:0',
-        ...buildStreamEncoderArgs(encoderLabel, threads),
+        ...buildStreamEncoderArgs(encoderLabel, threads, profile.masterBitrateBps / 1000),
         '-maxrate', masterRate,
         '-bufsize', masterRate,
         '-pix_fmt', 'yuv420p',
@@ -628,7 +658,7 @@ function createProgramCore(deps) {
       '-map', '0:v:0?',
       '-map', '0:a:0?',
       '-vf', `scale=${profile.streamWidth}:${profile.streamHeight}:flags=bicubic`,
-      ...buildStreamEncoderArgs(encoder, 4),
+      ...buildStreamEncoderArgs(encoder, 4, profile.streamBitrateBps / 1000),
       '-maxrate', outRate,
       '-bufsize', outRate,
       '-c:a', 'copy',
@@ -717,7 +747,12 @@ function createProgramCore(deps) {
         if (frameMatch && !entry.connected) {
           entry.connected = true;
           entry.everConnected = true;
-          entry.reconnectAttempts = 0;
+          // Fase 3: el presupuesto de reconexión ya NO se reinicia al
+          // primer frame — una conexión que parpadea (conecta un frame
+          // y cae) reiniciaba el contador y reconectaba para siempre.
+          // Solo una conexión sostenida (>= 30 s) lo reinicia, y eso
+          // se juzga al caer, en handleDestinationDown.
+          entry.connectedAt = Date.now();
           log(`${entry.name}: EN VIVO (copia sin recodificar; núcleo ${encoderLabel || mode}).`);
           if (onDestinationStatus) onDestinationStatus(entry, 'live', {});
           settle({ success: true });
@@ -774,6 +809,12 @@ function createProgramCore(deps) {
 
   function handleDestinationDown(entry, reason) {
     if (entry.intentionalStop || !sessionActive) return;
+    // Fase 3: solo una conexión sostenida reinicia el presupuesto de
+    // reconexión; el parpadeo lo consume hasta agotarlo (5 intentos).
+    if (entry.connectedAt && Date.now() - entry.connectedAt >= 30000) {
+      entry.reconnectAttempts = 0;
+    }
+    entry.connectedAt = 0;
     entry.connected = false;
     try { entry.reader?.stop(); } catch (e) {}
     const tail = entry.stderrRing.slice(-8).join('\n');
@@ -1270,7 +1311,7 @@ function createProgramCore(deps) {
     let slot = intakeQueues.get(proc);
     if (!slot) { slot = { queue: Promise.resolve() }; intakeQueues.set(proc, slot); }
     slot.queue = slot.queue
-      .then(() => writeWithBackpressure(stream, buf))
+      .then(() => writeWithBackpressure(stream, buf, proc))
       .catch(() => {});
   }
 
@@ -1420,4 +1461,4 @@ function createProgramCore(deps) {
   };
 }
 
-module.exports = { createProgramCore, FlvJoinBuffer };
+module.exports = { createProgramCore, FlvJoinBuffer, writeWithBackpressure };

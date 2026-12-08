@@ -4046,6 +4046,18 @@ function PodcastStudioApp() {
         } else if (evt.status === 'live' && prev && prev.status !== 'live') {
           showToast(`${evt.targetName || 'Destino'}: transmisión recuperada.`, 'success', 5000);
         }
+        // Fase 3: «AL AIRE» se deriva de los destinos VIVOS, no del
+        // clic. Si TODOS los destinos reportados quedaron en estado
+        // terminal ('failed'), ya no hay directo: se apaga el
+        // indicador en vez de seguir anunciando un vivo inexistente.
+        // Un destino 'down'/'reconnecting' NO apaga nada: se está
+        // recuperando y el directo sigue existiendo.
+        const reported = Object.values(next);
+        if (isStreamingRef.current && reported.length > 0 && reported.every(d => d.status === 'failed')) {
+          isStreamingRef.current = false;
+          setIsStreaming(false);
+          showToast('La transmisión terminó: todos los destinos cayeron y agotaron su reconexión.', 'error', 9000);
+        }
       });
       return unsubscribe;
     }
@@ -5667,143 +5679,11 @@ function PodcastStudioApp() {
   // Punto de entrada público: serializa TODAS las aperturas USB (modal de
   // conexión y restauración de cámaras guardadas vía handleReconnectSavedCamera,
   // que delega aquí) en la cola global. Puntos NO adaptados a propósito:
-  // handleWifiConnect/createWifiMediaStream (IP/RTSP/MJPEG, sin getUserMedia
+  // handleWifiConnect (IP/RTSP/MJPEG, sin getUserMedia
   // USB), handleScreenConnect (captura de escritorio de Electron),
   // handleAssignRemoteStream y los slots cloud/WebRTC (streams ya abiertos
   // por el transporte), y attachCameraAudio (solo audio, sin vídeo).
   const handleUsbConnect = (deviceId, slot, label) => enqueueUsbOpen(() => handleUsbConnectSequential(deviceId, slot, label));
-
-  const createWifiMediaStream = async (url) => {
-    return new Promise((resolve, reject) => {
-      let effectiveUrl = url;
-      const isRtsp = url && url.startsWith('rtsp://');
-      if (isRtsp) {
-        const host = window.location.hostname || 'localhost';
-        effectiveUrl = `http://${host}:3001/api/rtsp-stream?url=${encodeURIComponent(url)}`;
-      }
-
-      const canvas = document.createElement('canvas');
-      canvas.width = 1920;
-      canvas.height = 1080;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#05070a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      let isAlive = true;
-      let animId = null;
-      let resolved = false;
-
-      const isMjpegStream = isRtsp || (effectiveUrl && (effectiveUrl.includes('/api/rtsp-stream') || effectiveUrl.includes('.mjpg') || effectiveUrl.includes('.mjpeg')));
-
-      const video = !isMjpegStream ? document.createElement('video') : null;
-      if (video) {
-        video.crossOrigin = 'anonymous';
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
-      }
-
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-
-      let checkInterval = null;
-
-      const finishConnect = () => {
-        if (resolved) return;
-        resolved = true;
-        clearTimeout(failTimeout);
-        if (checkInterval) clearInterval(checkInterval);
-
-        let lastDraw = 0;
-        const renderFrame = () => {
-          if (!isAlive) return;
-          const now = performance.now();
-          // Limitar a ~30fps reales para evitar barrido y retraso acumulado
-          if (now - lastDraw >= 32) {
-            if (!isMjpegStream && video && video.readyState >= 2) {
-              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            } else if (img && img.naturalWidth > 0) {
-              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            }
-            lastDraw = now;
-          }
-          animId = requestAnimationFrame(renderFrame);
-        };
-        animId = requestAnimationFrame(renderFrame);
-
-        const stream = canvas.captureStream(30);
-        const track = stream.getVideoTracks()[0];
-        if (track) {
-          const origStop = track.stop.bind(track);
-          track.stop = () => {
-            isAlive = false;
-            if (animId) cancelAnimationFrame(animId);
-            if (checkInterval) clearInterval(checkInterval);
-            try { if (video) { video.pause(); video.src = ''; } } catch (e) {}
-            try { img.src = ''; } catch (e) {}
-            origStop();
-          };
-        }
-        resolve(stream);
-      };
-
-      if (video) {
-        video.oncanplay = () => finishConnect();
-        video.onerror = () => {
-          if (!resolved) {
-            // Reintentar vía Image como fallback MJPEG
-            img.src = effectiveUrl;
-          }
-        };
-      }
-
-      img.onload = () => finishConnect();
-      img.onerror = (e) => {
-        logger.warn('[WiFi Stream Image Error]:', e);
-        if (!resolved) {
-          resolved = true;
-          isAlive = false;
-          if (checkInterval) clearInterval(checkInterval);
-          clearTimeout(failTimeout);
-          try { img.src = ''; } catch (err) {}
-          reject(new Error('La cámara rechazó la conexión. Prueba paths comunes: /live, /stream1, /Streaming/Channels/101, /cam/realmonitor?channel=1&subtype=0, /h264Preview_01_main. Verifica usuario y contraseña.'));
-        }
-      };
-
-      checkInterval = setInterval(() => {
-        if (!resolved) {
-          if (img.naturalWidth > 0) {
-            finishConnect();
-          } else if (video && video.readyState >= 2) {
-            finishConnect();
-          }
-        }
-      }, 300);
-
-      const failTimeout = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          isAlive = false;
-          if (checkInterval) clearInterval(checkInterval);
-          try { if (video) { video.pause(); video.src = ''; } } catch (e) {}
-          try { img.src = ''; } catch (e) {}
-          reject(new Error('Tiempo de espera agotado. Verifica que la cámara esté encendida en la misma red Wi-Fi, con usuario y contraseña correctos.'));
-        }
-      }, 15000);
-
-      try {
-        if (isMjpegStream) {
-          img.src = effectiveUrl;
-        } else if (video) {
-          video.src = effectiveUrl;
-        }
-      } catch (err) {
-        clearTimeout(failTimeout);
-        if (checkInterval) clearInterval(checkInterval);
-        reject(err);
-      }
-    });
-  };
 
   const handleWifiConnect = async (url, slot, label) => {
     // Compuerta (Fase 2): conectar una WiFi YA NO detiene los tracks de

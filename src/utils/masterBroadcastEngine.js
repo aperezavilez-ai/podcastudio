@@ -1011,32 +1011,37 @@ function drawCintillo(cintillo, topic) {
   const color = cintillo.color || '#e8612a';
   const pos = cintillo.position || currentState.cintilloPosition || 'bl';
 
-  const w = Math.min(1050, Math.max(550, title.length * 20 + 200));
-  const h = subtitle ? 115 : 85;
-  const radius = 16;
+  // Fase 3: TODA la geometría se deriva del tamaño real del programa.
+  // Antes las coordenadas eran constantes 1920×1080: en 720p o en
+  // vertical el cintillo grabado salía desplazado o recortado mientras
+  // el resto de capas (logo, subtítulos) sí escalaba.
+  const k = programWidth / 1920;
+  const w = Math.min(1050 * k, Math.max(550 * k, title.length * 20 * k + 200 * k));
+  const h = (subtitle ? 115 : 85) * k;
+  const radius = 16 * k;
 
-  let x = 70;
-  let y = 1080 - 190;
+  let x = 70 * k;
+  let y = programHeight - 190 * k;
   if (pos === 'br' || pos === 'bottom-right') {
-    x = 1920 - w - 70;
+    x = programWidth - w - 70 * k;
   } else if (pos === 'bc' || pos === 'bottom-center') {
-    x = Math.round((1920 - w) / 2);
+    x = Math.round((programWidth - w) / 2);
   } else if (pos === 'tl' || pos === 'top-left') {
-    x = 70;
-    y = 70;
+    x = 70 * k;
+    y = 70 * k;
   } else if (pos === 'tc' || pos === 'top-center') {
-    x = Math.round((1920 - w) / 2);
-    y = 70;
+    x = Math.round((programWidth - w) / 2);
+    y = 70 * k;
   } else if (pos === 'tr' || pos === 'top-right') {
-    x = 1920 - w - 70;
-    y = 70;
+    x = programWidth - w - 70 * k;
+    y = 70 * k;
   }
 
   ctx.save();
   ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-  ctx.shadowBlur = 24;
+  ctx.shadowBlur = 24 * k;
   ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 8;
+  ctx.shadowOffsetY = 8 * k;
 
   const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
   bgGrad.addColorStop(0, 'rgba(16, 20, 32, 0.72)');
@@ -1048,45 +1053,73 @@ function drawCintillo(cintillo, topic) {
 
   ctx.shadowColor = 'transparent';
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.5 * k;
   ctx.stroke();
 
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.roundRect(x, y, 8, h, [radius, 0, 0, radius]);
+  ctx.roundRect(x, y, 8 * k, h, [radius, 0, 0, radius]);
   ctx.fill();
 
-  const tagW = Math.max(80, tag.length * 10 + 24);
-  const tagH = 26;
-  const tagX = x + 24;
-  const tagY = y + 16;
+  const tagW = Math.max(80 * k, tag.length * 10 * k + 24 * k);
+  const tagH = 26 * k;
+  const tagX = x + 24 * k;
+  const tagY = y + 16 * k;
 
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.roundRect(tagX, tagY, tagW, tagH, 6);
+  ctx.roundRect(tagX, tagY, tagW, tagH, 6 * k);
   ctx.fill();
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 12px sans-serif';
+  ctx.font = `bold ${Math.max(8, 12 * k)}px sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(tag, tagX + tagW / 2, tagY + tagH / 2 + 1);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 28px sans-serif';
+  ctx.font = `bold ${Math.max(10, 28 * k)}px sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  const textX = x + 24;
-  const textY = y + (subtitle ? 72 : 58);
+  const textX = x + 24 * k;
+  const textY = y + (subtitle ? 72 : 58) * k;
   ctx.fillText(title, textX, textY);
 
   if (subtitle) {
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '500 16px sans-serif';
-    ctx.fillText(subtitle, textX, textY + 26);
+    ctx.font = `500 ${Math.max(9, 16 * k)}px sans-serif`;
+    ctx.fillText(subtitle, textX, textY + 26 * k);
+  }
+
+  // Fase 3: el logo del cintillo por fin entra a la señal grabada —
+  // antes logoUrl llegaba en el estado y drawCintillo lo ignoraba,
+  // mientras la vista previa HTML sí lo mostraba.
+  const logoUrl = cintillo.logoUrl || '';
+  if (logoUrl) {
+    const img = cintilloLogoFor(logoUrl);
+    if (img && img.complete && img.naturalWidth > 0) {
+      const box = 56 * k;
+      const lx = x + w - box - 18 * k;
+      const ly = y + (h - box) / 2;
+      const scale = Math.min(box / img.naturalWidth, box / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      ctx.drawImage(img, lx + (box - dw) / 2, ly + (box - dh) / 2, dw, dh);
+    }
   }
 
   ctx.restore();
+}
+
+// Caché mínima de imágenes de logo de cintillo (una por URL).
+let cintilloLogoCache = { url: '', img: null };
+function cintilloLogoFor(url) {
+  if (cintilloLogoCache.url === url) return cintilloLogoCache.img;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = url;
+  cintilloLogoCache = { url, img };
+  return img;
 }
 
 function drawLiveSubtitle(text, style = {}) {

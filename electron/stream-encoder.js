@@ -31,18 +31,23 @@ function otherStreamEncoder(encoder) {
 // - h264_nvenc: codificación por GPU NVIDIA con ajuste de latencia ultrabaja
 // - h264_mf: codificación por hardware MediaFoundation (Intel/AMD/Windows)
 // - libx264: codificación por CPU (respaldo garantizado)
-function buildStreamEncoderArgs(encoder, threadsPerDestination) {
+// Fase 3: el bitrate lo manda el PERFIL, no una constante. Antes los
+// tres codificadores llevaban 4500k cableados y el -maxrate del perfil
+// solo recortaba el pico: un destino 720p salía con objetivo 4500k y
+// un máster de mayor perfil quedaba estrangulado por el objetivo fijo.
+function buildStreamEncoderArgs(encoder, threadsPerDestination, bitrateKbps = 4500) {
+  const rate = `${Math.max(200, Math.round(Number(bitrateKbps) || 4500))}k`;
   if (encoder === 'h264_nvenc') {
     return [
       '-c:v', 'h264_nvenc',
       '-preset', 'p4',
       '-tune', 'll',
-      '-b:v', '4500k',
+      '-b:v', rate,
       '-pix_fmt', 'yuv420p',
     ];
   }
   if (encoder === 'h264_mf') {
-    return ['-c:v', 'h264_mf', '-b:v', '4500k'];
+    return ['-c:v', 'h264_mf', '-b:v', rate];
   }
   return [
     '-c:v', 'libx264',
@@ -51,7 +56,7 @@ function buildStreamEncoderArgs(encoder, threadsPerDestination) {
     '-threads', String(threadsPerDestination),
     '-profile:v', 'high',
     '-level', '4.1',
-    '-b:v', '4500k',
+    '-b:v', rate,
   ];
 }
 
