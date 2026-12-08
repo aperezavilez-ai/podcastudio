@@ -236,6 +236,29 @@ function writeWithBackpressure(stream, buf, proc) {
 }
 
 
+
+// Cierre duro de un proceso hijo: SIGINT primero y, si en 1,5 s el
+// proceso no ha cerrado, SIGKILL. Motivo (probado en la maquina
+// Windows de Luis): un FFmpeg que sobrevive a su padre mantiene
+// abiertos los tubos de salida del proceso anfitrion y este NUNCA
+// sale — la bateria program-core pasaba entera y el proceso quedaba
+// colgado de forma intermitente, y el mismo riesgo existe al cerrar
+// la app. La escalada garantiza la muerte del hijo.
+function killProcHard(proc) {
+  if (!proc) return;
+  try { proc.stdin?.destroy(); } catch (e) {}
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  try { proc.kill('SIGINT'); } catch (e) {}
+  const t = setTimeout(() => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try { proc.kill('SIGKILL'); } catch (e) {}
+    }
+  }, 1500);
+  // El temporizador va REFERENCIADO a proposito: si lo unico que
+  // mantiene vivo al anfitrion es este cierre, la escalada debe
+  // dispararse antes de que el proceso pueda salir (1,5 s como maximo).
+}
+
 function createProgramCore(deps) {
   const {
     ffmpegPath,
@@ -577,7 +600,7 @@ function createProgramCore(deps) {
     encoderProc = null;
     try { proc.stdin?.destroy(); } catch (e) {}
     if (mode === 'webcodecs') { try { proc.stdio[3]?.destroy(); } catch (e) {} }
-    try { proc.kill('SIGINT'); } catch (e) {}
+    killProcHard(proc);
   }
 
   function maybeStopEncoder() {
@@ -674,7 +697,7 @@ function createProgramCore(deps) {
     try { entry.reader?.stop(); } catch (e) {}
     entry.reader = null;
     entry.readerFile = null;
-    try { entry.proc?.stdin?.destroy(); entry.proc?.kill('SIGINT'); } catch (e) {}
+    killProcHard(entry.proc);
     entry.connected = false;
     entry.closed = false;
     entry.needsRestart = false;
@@ -722,7 +745,7 @@ function createProgramCore(deps) {
         if (entry.startupTimer) { clearTimeout(entry.startupTimer); entry.startupTimer = null; }
         if (!result.success) {
           try { entry.reader?.stop(); } catch (e) {}
-          try { proc.kill('SIGINT'); } catch (e) {}
+          killProcHard(proc);
         }
         resolveStartup(result);
       };
@@ -788,7 +811,7 @@ function createProgramCore(deps) {
             error: `Tiempo agotado (20 s) esperando que el servidor acepte el video.${tail ? ` Última salida: ${tail}` : ''}`,
             kind: classifyError(entry.stderrRing.join('\n')),
           });
-          try { proc.kill('SIGINT'); } catch (e) {}
+          killProcHard(proc);
         }
       }, STARTUP_TIMEOUT_MS);
       // El lector alimenta el stdin del destino desde el archivo, con su
@@ -798,7 +821,7 @@ function createProgramCore(deps) {
         if (entry.queuedBytes > QUEUE_CAP_BYTES) {
           entry.needsRestart = true;
           log(`Núcleo v2: consumidor ${entry.name || 'grabación'} superó la cola de 32 MB; se reinicia.`);
-          try { proc.kill('SIGINT'); } catch (e) {}
+          killProcHard(proc);
           return Promise.resolve();
         }
         return enqueueWrite(entry, chunk);
@@ -880,7 +903,7 @@ function createProgramCore(deps) {
     if (!result.success) {
       entry.intentionalStop = true;
       try { entry.reader?.stop(); } catch (e) {}
-      try { entry.proc?.stdin?.destroy(); entry.proc?.kill('SIGINT'); } catch (e) {}
+      killProcHard(entry.proc);
       destinations.delete(entry.id);
       return { success: false, error: result.error, kind: result.kind, entry };
     }
@@ -892,7 +915,7 @@ function createProgramCore(deps) {
     if (entry.reconnectTimer) { clearTimeout(entry.reconnectTimer); entry.reconnectTimer = null; }
     if (entry.startupTimer) { clearTimeout(entry.startupTimer); entry.startupTimer = null; }
     try { entry.reader?.stop(); } catch (e) {}
-    try { entry.proc?.stdin?.destroy(); entry.proc?.kill('SIGINT'); } catch (e) {}
+    killProcHard(entry.proc);
   }
 
   async function removeAllDestinations() {
@@ -1461,4 +1484,4 @@ function createProgramCore(deps) {
   };
 }
 
-module.exports = { createProgramCore, FlvJoinBuffer, writeWithBackpressure };
+module.exports = { createProgramCore, FlvJoinBuffer, writeWithBackpressure, killProcHard };

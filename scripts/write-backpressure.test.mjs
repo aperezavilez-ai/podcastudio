@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { writeWithBackpressure } = require('../electron/program-core.js');
+const { writeWithBackpressure, killProcHard } = require('../electron/program-core.js');
 
 function fakeStream(writeResult) {
   const s = new EventEmitter();
@@ -62,4 +62,38 @@ test('stdin destruido de entrada: rechazo inmediato', async () => {
   s.destroyed = true;
   const out = await settlesWithin(writeWithBackpressure(s, Buffer.from('x'), fakeProc()));
   assert.match(out, /^rejected:/);
+});
+
+// --- killProcHard: la escalada que garantiza la muerte del hijo ---
+function fakeChild() {
+  const p = new EventEmitter();
+  p.stdin = { destroy() {} };
+  p.exitCode = null;
+  p.signalCode = null;
+  p.signals = [];
+  p.kill = (sig) => { p.signals.push(sig); return true; };
+  return p;
+}
+
+test('killProcHard: un hijo que ya cerro no recibe ninguna senal', () => {
+  const p = fakeChild();
+  p.exitCode = 0;
+  killProcHard(p);
+  assert.deepEqual(p.signals, []);
+});
+
+test('killProcHard: SIGINT primero; si el hijo cierra, no hay escalada', async () => {
+  const p = fakeChild();
+  killProcHard(p);
+  assert.deepEqual(p.signals, ['SIGINT']);
+  p.exitCode = 0;
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.deepEqual(p.signals, ['SIGINT']);
+});
+
+test('killProcHard: si el hijo ignora SIGINT, a los 1,5 s llega SIGKILL', async () => {
+  const p = fakeChild();
+  killProcHard(p);
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.deepEqual(p.signals, ['SIGINT', 'SIGKILL']);
 });
