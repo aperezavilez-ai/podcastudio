@@ -34,6 +34,31 @@ export const USB_OPEN_TIERS = {
   '480p': { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
 };
 
+// Constraints de un escalón, con la regla de Luis (2026-12-08): el
+// mínimo NO es literal ni permanente — los escalones base son solo
+// { ideal } y cada cámara entrega lo que puede. El piso (min) existe
+// ÚNICAMENTE en la variante estricta, que se usa cuando el usuario
+// seleccionó la opción: el perfil de programa que él eligió para la
+// cámara principal. El piso de un escalón estricto es el ideal del
+// escalón que le sigue hacia abajo (2160p exige ≥1080p, 1440p e
+// 1080p exigen ≥720p, fps ≥15); 720p y 480p no tienen piso: son la
+// válvula de alivio y el suelo.
+const TIER_STRICT_FLOOR = { '2160p': '1080p', '1440p': '720p', '1080p': '720p' };
+
+export function usbTierConstraints(tier, { strict = false } = {}) {
+  const base = USB_OPEN_TIERS[tier];
+  if (!base) return null;
+  if (!strict) return base;
+  const floorTier = TIER_STRICT_FLOOR[tier];
+  if (!floorTier) return base;
+  const floor = USB_OPEN_TIERS[floorTier];
+  return {
+    width: { ideal: base.width.ideal, min: floor.width.ideal },
+    height: { ideal: base.height.ideal, min: floor.height.ideal },
+    frameRate: { ideal: base.frameRate.ideal, min: 15 },
+  };
+}
+
 export function nextUsbTierDown(tier) {
   if (tier === '2160p') return '1440p';
   if (tier === '1440p') return '1080p';

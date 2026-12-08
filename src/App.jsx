@@ -55,7 +55,7 @@ import {
 } from './utils/masterBroadcastEngine.js';
 import { probeProgramEncoderSupport, createProgramEncoderPump } from './utils/programEncoder.js';
 import { PROGRAM_PROFILE_IDS, DEFAULT_PROGRAM_PROFILE_ID, getProgramProfile, isUplinkCapped } from './utils/programProfiles.mjs';
-import { USB_OPEN_TIERS, nextUsbTierDown, decideUsbOpenTier } from './utils/usbBudget.mjs';
+import { usbTierConstraints, nextUsbTierDown, decideUsbOpenTier } from './utils/usbBudget.mjs';
 import { logger } from './utils/logger.js';
 import { version as APP_VERSION } from '../package.json';
 import { cameraHub, engineUSB, engineNetworkIP, engineWebRTC } from './engines/index.js';
@@ -354,13 +354,16 @@ const MasterProgramMonitor = React.memo(function MasterProgramMonitor() {
 // YA vivas (máx. 2 a 1080p a la vez) — decisión previa, sin medir fps,
 // sin persistir rebajas — y ante OverconstrainedError hay UN solo
 // reintento en el escalón inferior.
-async function openProvenUsbStream(deviceId, gumTimeout, tier = '1080p') {
-  const constraintsFor = (t) => ({
-    video: deviceId
-      ? { deviceId: { exact: deviceId }, ...(t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : {}) }
-      : (t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : true),
-    audio: false,
-  });
+async function openProvenUsbStream(deviceId, gumTimeout, tier = '1080p', { strict = false } = {}) {
+  const constraintsFor = (t) => {
+    const c = t ? usbTierConstraints(t, { strict }) : null;
+    return {
+      video: deviceId
+        ? { deviceId: { exact: deviceId }, ...(c || {}) }
+        : (c || true),
+      audio: false,
+    };
+  };
   try {
     return await gumTimeout(constraintsFor(tier), 6000);
   } catch (err) {
@@ -5590,7 +5593,9 @@ function PodcastStudioApp() {
       });
     const openTier = decideUsbOpenTier(liveFormats, slot === 0 ? programProfileId : '1080p');
     try {
-      stream = await openProvenUsbStream(deviceId, getUserMediaWithTimeout, openTier);
+      // Estricto SOLO en la principal: su escalón viene del perfil de
+      // programa que el usuario seleccionó (regla de Luis, 2026-12-08).
+      stream = await openProvenUsbStream(deviceId, getUserMediaWithTimeout, openTier, { strict: slot === 0 });
     } catch (err) {
       lastError = err;
     }

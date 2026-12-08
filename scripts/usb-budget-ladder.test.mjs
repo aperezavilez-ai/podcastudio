@@ -7,6 +7,7 @@ import {
   USB_OPEN_TIERS,
   decideUsbOpenTier,
   nextUsbTierDown,
+  usbTierConstraints,
 } from '../src/utils/usbBudget.mjs';
 
 test('una 2160p viva agota el presupuesto: la siguiente apertura pedida a 1080p cae a 720p', () => {
@@ -32,19 +33,40 @@ test('cadena completa de nextUsbTierDown', () => {
   assert.equal(nextUsbTierDown('480p'), '480p');
 });
 
-test('los escalones nuevos tienen el patrón de constraints de 1080p', () => {
-  assert.equal(USB_OPEN_TIERS['1440p'].width.ideal, 2560);
-  assert.equal(USB_OPEN_TIERS['1440p'].width.min, 1280);
-  assert.equal(USB_OPEN_TIERS['1440p'].height.ideal, 1440);
-  assert.equal(USB_OPEN_TIERS['1440p'].height.min, 720);
-  assert.equal(USB_OPEN_TIERS['1440p'].frameRate.ideal, 30);
-  assert.equal(USB_OPEN_TIERS['1440p'].frameRate.min, 15);
-  assert.equal(USB_OPEN_TIERS['2160p'].width.ideal, 3840);
-  assert.equal(USB_OPEN_TIERS['2160p'].width.min, 1920);
-  assert.equal(USB_OPEN_TIERS['2160p'].height.ideal, 2160);
-  assert.equal(USB_OPEN_TIERS['2160p'].height.min, 1080);
-  assert.equal(USB_OPEN_TIERS['2160p'].frameRate.ideal, 30);
-  assert.equal(USB_OPEN_TIERS['2160p'].frameRate.min, 15);
+test('regla de Luis (2026-12-08): el mínimo NO es literal — los escalones base son solo ideal', () => {
+  // Sin selección del usuario, ninguna cámara trae piso: cada una
+  // entrega lo que puede. La versión anterior de esta prueba exigía
+  // .min en los escalones base y por eso vivía en rojo (7/1).
+  for (const tier of ['2160p', '1440p', '1080p', '720p', '480p']) {
+    assert.equal(USB_OPEN_TIERS[tier].width.min, undefined, `${tier} sin min de ancho`);
+    assert.equal(USB_OPEN_TIERS[tier].height.min, undefined, `${tier} sin min de alto`);
+    assert.equal(USB_OPEN_TIERS[tier].frameRate.min, undefined, `${tier} sin min de fps`);
+  }
+  assert.equal(usbTierConstraints('2160p'), USB_OPEN_TIERS['2160p']);
+  assert.equal(usbTierConstraints('1440p', { strict: false }), USB_OPEN_TIERS['1440p']);
+});
+
+test('el piso existe SOLO en la variante estricta (el usuario seleccionó el perfil)', () => {
+  const c1440 = usbTierConstraints('1440p', { strict: true });
+  assert.equal(c1440.width.ideal, 2560);
+  assert.equal(c1440.width.min, 1280);
+  assert.equal(c1440.height.ideal, 1440);
+  assert.equal(c1440.height.min, 720);
+  assert.equal(c1440.frameRate.ideal, 30);
+  assert.equal(c1440.frameRate.min, 15);
+  const c2160 = usbTierConstraints('2160p', { strict: true });
+  assert.equal(c2160.width.ideal, 3840);
+  assert.equal(c2160.width.min, 1920);
+  assert.equal(c2160.height.ideal, 2160);
+  assert.equal(c2160.height.min, 1080);
+  assert.equal(c2160.frameRate.min, 15);
+  const c1080 = usbTierConstraints('1080p', { strict: true });
+  assert.equal(c1080.width.min, 1280);
+  assert.equal(c1080.height.min, 720);
+  // La válvula de alivio y el suelo nunca llevan piso, ni en estricto.
+  assert.equal(usbTierConstraints('720p', { strict: true }), USB_OPEN_TIERS['720p']);
+  assert.equal(usbTierConstraints('480p', { strict: true }), USB_OPEN_TIERS['480p']);
+  assert.equal(usbTierConstraints('no-existe', { strict: true }), null);
 });
 
 test('el default sigue dando 1080p/720p como en la suite histórica', () => {

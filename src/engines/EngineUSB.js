@@ -12,7 +12,7 @@
  */
 
 import { logger } from '../utils/logger.js';
-import { decideUsbOpenTier, nextUsbTierDown, USB_OPEN_TIERS } from '../utils/usbBudget.mjs';
+import { decideUsbOpenTier, nextUsbTierDown, usbTierConstraints } from '../utils/usbBudget.mjs';
 import { decisionCompuertaMotor, errorRanuraOcupada } from '../utils/slotGuard.mjs';
 import { getVideoTrackInfo, getVideoTrackResolution } from '../utils/videoStream.js';
 
@@ -130,13 +130,16 @@ export class EngineUSB {
   // --------------------------------------------------------------------------
   // Apertura probada de hardware UVC con escalonamiento de bus
   // --------------------------------------------------------------------------
-  async openProvenStream(deviceId, tier = '1080p') {
-    const constraintsFor = (t) => ({
-      video: deviceId
-        ? { deviceId: { exact: deviceId }, ...(t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : {}) }
-        : (t && USB_OPEN_TIERS[t] ? USB_OPEN_TIERS[t] : true),
-      audio: false,
-    });
+  async openProvenStream(deviceId, tier = '1080p', { strict = false } = {}) {
+    const constraintsFor = (t) => {
+      const c = t ? usbTierConstraints(t, { strict }) : null;
+      return {
+        video: deviceId
+          ? { deviceId: { exact: deviceId }, ...(c || {}) }
+          : (c || true),
+        audio: false,
+      };
+    };
 
     try {
       return await this.getUserMediaWithTimeout(constraintsFor(tier), 6000);
@@ -206,7 +209,10 @@ export class EngineUSB {
       const openTier = decideUsbOpenTier(liveFormats, slot === 0 ? requestedProfile : '1080p');
 
       try {
-        stream = await this.openProvenStream(deviceId, openTier);
+        // Estricto SOLO en la principal: su escalón viene del perfil
+        // que el usuario seleccionó (regla de Luis, 2026-12-08). El
+        // resto abre con ideal y entrega lo que la cámara puede.
+        stream = await this.openProvenStream(deviceId, openTier, { strict: slot === 0 });
       } catch (err) {
         lastError = err;
       } finally {
