@@ -245,13 +245,19 @@ export function chooseReconnectCameraSlot({
   streams = {},
   cameraMeta = {},
   liberadasAlMotor = {},
+  assignedSlots = {},
+  localStreamActive = false,
+  requestingDeviceId,
 } = {}) {
   const indices = (Array.isArray(camSlots) ? camSlots : [])
     .map((n) => Number(n) - 1)
     .filter((i) => Number.isInteger(i) && i >= 0 && i < MAX_REMOTE_CAMERA_SLOTS);
-  // v3.3.4: una ranura con cámara prestada al motor tampoco está
-  // libre para una reconexión: su dueña volverá a ella.
-  const estaLibre = (i) => !streams[i] && !cameraMeta[i]?.deviceId && !cameraMeta[i]?.url && !liberadasAlMotor[i];
+  // Fase 2: «libre» se juzga con el predicado ÚNICO (fuentesDeOcupacion),
+  // no con una lista parcial propia: esta función ignoraba las reservas
+  // del auto-despacho y la señal local de CAM 1, y podía entregar una
+  // ranura que el resto del sistema consideraba ocupada.
+  const isOccupied = crearPredicadoOcupacion({ streams, cameraMeta, assignedSlots, liberadasAlMotor, localStreamActive, requestingDeviceId });
+  const estaLibre = (i) => !isOccupied(i);
   const prev = Number(previousSlot);
   if (Number.isInteger(prev) && indices.includes(prev) && estaLibre(prev)) return prev;
   for (const i of indices) {

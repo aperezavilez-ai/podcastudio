@@ -2764,6 +2764,38 @@ function PodcastStudioApp() {
       return next;
     });
 
+    // 5b. (Fase 2) Re-indexar TAMBIÉN todos los registros internos con
+    // la misma permutación: antes solo se re-numeraba el estado de
+    // React y los refs quedaban con la numeración vieja, así que la
+    // compuerta de ranuras decidía sobre un mapa distinto al de la
+    // pantalla (una remota podía caer sobre una ranura ocupada en
+    // pantalla pero «libre» en los refs).
+    const shiftSlotMap = (obj) => {
+      const next = {};
+      let t = 0;
+      for (let i = 0; i < camSlots.length; i++) {
+        if (i === removeIdx) continue;
+        if (obj && obj[i] !== undefined) next[t] = obj[i];
+        t++;
+      }
+      return next;
+    };
+    slotStreamsRef.current = shiftSlotMap(slotStreamsRef.current);
+    cameraMetaRef.current = shiftSlotMap(cameraMetaRef.current);
+    assignedSlotsRef.current = shiftSlotMap(assignedSlotsRef.current);
+    nativeReleasedCamsRef.current = shiftSlotMap(nativeReleasedCamsRef.current);
+    // colocacionCloud: claves y valores son índices de ranura.
+    {
+      const next = {};
+      for (const [k, v] of Object.entries(colocacionCloudRef.current || {})) {
+        const ki = Number(k);
+        if (ki === removeIdx || v === removeIdx) continue;
+        next[ki > removeIdx ? ki - 1 : ki] = v > removeIdx ? v - 1 : v;
+      }
+      colocacionCloudRef.current = next;
+    }
+    try { cameraHub.reindexAfterRemoval(removeIdx); } catch (e) {}
+
     // 6. Re-indexar estados de silencio (mute)
     setCamMuted(prev => {
       const next = {};
@@ -5774,11 +5806,27 @@ function PodcastStudioApp() {
   };
 
   const handleWifiConnect = async (url, slot, label) => {
-    if (slotStreams[slot]) {
+    // Compuerta (Fase 2): conectar una WiFi YA NO detiene los tracks de
+    // la ocupante. Si la ranura está ocupada por OTRA fuente (predicado
+    // único), se rechaza con aviso y la ocupante queda intacta. La
+    // misma cámara WiFi (misma URL en su meta) sí puede reconectarse:
+    // se detiene solo SU propio stream anterior.
+    const metaExistente = cameraMeta[slot];
+    const esLaMismaCamara = Boolean(metaExistente?.url) && metaExistente.url === url;
+    if (!esLaMismaCamara) {
+      const fuentes = fuentesDeOcupacion(slot, {
+        streams: slotStreams,
+        cameraMeta,
+        assignedSlots: assignedSlotsRef.current,
+        liberadasAlMotor: nativeReleasedCamsRef.current,
+        localStreamActive: Boolean(localStream),
+      });
+      if (fuentes.length > 0) {
+        showToast(`CAM ${slot + 1} está ocupada (${fuentes.join(', ')}): la cámara Wi-Fi NO reemplazó a la que está. Desconecta primero la ocupante.`, 'error', 8000);
+        throw new Error(`CAM ${slot + 1} está ocupada: la cámara Wi-Fi no reemplazó a ninguna cámara.`);
+      }
+    } else if (slotStreams[slot]) {
       try { slotStreams[slot].getTracks().forEach(t => t.stop()); } catch (e) {}
-    }
-    if (slot === 0 && localStream) {
-      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     }
 
     try {
@@ -5809,11 +5857,26 @@ function PodcastStudioApp() {
   };
 
   const handleScreenConnect = async (sourceId, slot, label) => {
-    if (slotStreams[slot]) {
+    // Compuerta (Fase 2): igual que WiFi — la captura de pantalla YA NO
+    // detiene los tracks de la ocupante. Ranura ocupada por otra fuente
+    // = rechazo con aviso; la misma fuente (mismo sourceId) puede
+    // re-adquirirse deteniendo solo su propio stream anterior.
+    const metaExistente = cameraMeta[slot];
+    const esLaMismaFuente = Boolean(metaExistente?.deviceId) && metaExistente.deviceId === sourceId;
+    if (!esLaMismaFuente) {
+      const fuentes = fuentesDeOcupacion(slot, {
+        streams: slotStreams,
+        cameraMeta,
+        assignedSlots: assignedSlotsRef.current,
+        liberadasAlMotor: nativeReleasedCamsRef.current,
+        localStreamActive: Boolean(localStream),
+      });
+      if (fuentes.length > 0) {
+        showToast(`CAM ${slot + 1} está ocupada (${fuentes.join(', ')}): la captura de pantalla NO reemplazó a la que está. Desconecta primero la ocupante.`, 'error', 8000);
+        throw new Error(`CAM ${slot + 1} está ocupada: la captura de pantalla no reemplazó a ninguna cámara.`);
+      }
+    } else if (slotStreams[slot]) {
       try { slotStreams[slot].getTracks().forEach(t => t.stop()); } catch (e) {}
-    }
-    if (slot === 0 && localStream) {
-      try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     }
 
     try {
@@ -5944,14 +6007,26 @@ function PodcastStudioApp() {
       // v3.3.4: una ranura con cámara prestada al motor no está libre
       // tampoco para reconectar una guardada: su dueña volverá a ella.
       liberadasAlMotor: nativeReleasedCamsRef.current,
+      // Fase 2: también cuentan la reserva de otro celular y la señal
+      // local de CAM 1 (el predicado único, sin lista parcial).
+      assignedSlots: assignedSlotsRef.current,
+      localStreamActive: Boolean(localStream),
+      requestingDeviceId: savedCam.deviceId || undefined,
     });
-    const targetIdx = chosen !== null ? chosen : (activeCam - 1);
+    // Fase 2: sin ranura libre NO se despacha a la ranura activa (ese
+    // respaldo terminaba, por la vía WiFi, deteniendo los tracks de la
+    // ocupante). Se avisa y la reconexión no toca ninguna cámara.
+    if (chosen === null) {
+      showToast('No hay ranuras libres para reconectar esa cámara: no se reemplazó a ninguna. Desconecta primero una cámara.', 'error', 8000);
+      return;
+    }
+    const targetIdx = chosen;
     if (savedCam.type === 'wifi' && savedCam.url) {
       await handleWifiConnect(savedCam.url, targetIdx, savedCam.name || savedCam.label);
     } else if (savedCam.type === 'usb' && savedCam.deviceId) {
       await handleUsbConnect(savedCam.deviceId, targetIdx, savedCam.name || savedCam.label);
     }
-  }, [camSlots, slotStreams, cameraMeta, activeCam, handleWifiConnect, handleUsbConnect]);
+  }, [camSlots, slotStreams, cameraMeta, localStream, handleWifiConnect, handleUsbConnect]);
 
   const handleDisconnectSlot = async (slot) => {
     // 0. Liberar ranura en el Conmutador Central (CameraHub y su motor respectivo)

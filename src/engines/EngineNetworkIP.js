@@ -12,6 +12,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { decisionCompuertaMotor, errorRanuraOcupada } from '../utils/slotGuard.mjs';
 
 export class EngineNetworkIP {
   constructor() {
@@ -192,8 +193,19 @@ export class EngineNetworkIP {
   // Conexión de cámara de red en una ranura
   // --------------------------------------------------------------------------
   async connectStream(slot, { url, label = 'Cámara Wi-Fi / IP' }) {
-    // Si ya había un stream en esta ranura en este motor, liberarlo primero
-    this.disconnectStream(slot);
+    // Compuerta (Fase 2): si esta ranura ya tiene señal viva de OTRA
+    // fuente (otra URL), se rechaza — jamás se desconecta al ocupante
+    // para entrar. La misma URL es la reconexión de la misma cámara y
+    // sí procede (se libera su propio stream anterior y se reconecta).
+    const previa = this.activeStreams.get(slot);
+    if (previa) {
+      const decision = decisionCompuertaMotor(
+        { stream: previa.stream, identidad: previa.url || null },
+        { stream: null, identidad: url || null },
+      );
+      if (decision === 'ocupada') throw errorRanuraOcupada(slot);
+      this.disconnectStream(slot);
+    }
 
     let streamObj = null;
     let lastErr = null;

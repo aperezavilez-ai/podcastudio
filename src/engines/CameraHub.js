@@ -19,6 +19,7 @@ import { logger } from '../utils/logger.js';
 import { engineUSB } from './EngineUSB.js';
 import { engineNetworkIP } from './EngineNetworkIP.js';
 import { engineWebRTC } from './EngineWebRTC.js';
+import { decisionCompuertaMotor, errorRanuraOcupada } from '../utils/slotGuard.mjs';
 
 export const MAX_SLOTS = 12;
 
@@ -76,6 +77,20 @@ export class CameraHub {
 
   _updateSlot(slot, engineType, stream, meta, status = 'active') {
     if (slot < 0 || slot >= MAX_SLOTS) return;
+    // Compuerta de la capa de motores (Fase 2): ni un evento de motor
+    // puede sobrescribir una ranura con señal viva de OTRA fuente. La
+    // misma fuente (mismo stream o misma identidad) sí se actualiza.
+    if (stream && status === 'active') {
+      const actual = this.slots.get(slot);
+      const decision = decisionCompuertaMotor(
+        actual ? { stream: actual.stream, identidad: actual.meta?.deviceId || actual.meta?.url || actual.meta?.id || null } : null,
+        { stream, identidad: meta?.deviceId || meta?.url || meta?.id || null },
+      );
+      if (decision === 'ocupada') {
+        logger.error(`[CameraHub] Escritura rechazada: CAM ${slot + 1} está ocupada por otra fuente viva.`);
+        return;
+      }
+    }
     this.slots.set(slot, {
       slot,
       engineType,
@@ -191,10 +206,18 @@ export class CameraHub {
   async connectCamera(engineType, slot, config = {}) {
     logger.log(`[CameraHub] Solicitud de conexión: Motor=${engineType}, Slot=CAM ${slot + 1}`);
 
-    // Si la ranura ya tiene otra cámara de OTRO motor, desconectarla primero de forma limpia
-    const currentEngine = this.getEngineType(slot);
-    if (currentEngine && currentEngine !== engineType) {
-      await this.disconnectSlot(slot);
+    // Compuerta ÚNICA de la capa de motores (Fase 2): una ranura con
+    // señal viva NO se expulsa jamás para conectar otra — ni del mismo
+    // motor ni de otro. Antes este método DESCONECTABA al ocupante de
+    // otro motor «de forma limpia»: esa era la expulsión. La única vía
+    // que libera una ranura es disconnectSlot (desconexión manual).
+    {
+      const actual = this.slots.get(slot);
+      const decision = decisionCompuertaMotor(
+        actual ? { stream: actual.stream, identidad: actual.meta?.deviceId || actual.meta?.url || actual.meta?.id || null } : null,
+        { stream: config.stream || null, identidad: config.deviceId || config.url || config.sourceId || config.meta?.deviceId || config.meta?.id || null },
+      );
+      if (decision === 'ocupada') throw errorRanuraOcupada(slot);
     }
 
     if (engineType === 'usb') {
@@ -222,6 +245,25 @@ export class CameraHub {
     }
 
     throw new Error(`Tipo de motor no reconocido: ${engineType}`);
+  }
+
+  // Re-numeración tras quitar una ranura intermedia (Fase 2): las
+  // entradas posteriores bajan un índice CON su stream y su meta, y la
+  // entrada eliminada desaparece. Sin este método, el Hub conservaba la
+  // numeración vieja mientras la UI re-numeraba: dos verdades distintas
+  // sobre qué cámara vive en cada ranura.
+  reindexAfterRemoval(removeIdx) {
+    const next = new Map();
+    for (let i = 0; i < MAX_SLOTS; i++) {
+      next.set(i, { slot: i, engineType: null, stream: null, meta: null, status: 'empty' });
+    }
+    for (const [slot, entry] of this.slots.entries()) {
+      if (slot === removeIdx) continue;
+      const t = slot > removeIdx ? slot - 1 : slot;
+      next.set(t, { ...entry, slot: t });
+    }
+    this.slots = next;
+    this.notify();
   }
 
   // --------------------------------------------------------------------------

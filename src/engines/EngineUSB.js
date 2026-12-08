@@ -13,6 +13,7 @@
 
 import { logger } from '../utils/logger.js';
 import { decideUsbOpenTier, nextUsbTierDown, USB_OPEN_TIERS } from '../utils/usbBudget.mjs';
+import { decisionCompuertaMotor, errorRanuraOcupada } from '../utils/slotGuard.mjs';
 import { getVideoTrackInfo, getVideoTrackResolution } from '../utils/videoStream.js';
 
 export class EngineUSB {
@@ -265,6 +266,17 @@ export class EngineUSB {
   // Captura de pantalla de escritorio (Ventana / Pantalla de PC)
   // --------------------------------------------------------------------------
   async acquireScreenStream(slot, { sourceId, label = 'Ventana PC' }) {
+    // Compuerta (Fase 2): la captura de pantalla no pasaba por ninguna
+    // guarda y sobrescribía la ranura. Si hay señal viva de otra fuente,
+    // se rechaza; la misma fuente (mismo sourceId) puede re-adquirirse.
+    const previa = this.activeStreams.get(slot);
+    if (previa) {
+      const decision = decisionCompuertaMotor(
+        { stream: previa.stream, identidad: previa.deviceId || null },
+        { stream: null, identidad: sourceId || null },
+      );
+      if (decision === 'ocupada') throw errorRanuraOcupada(slot);
+    }
     let stream;
     try {
       try {

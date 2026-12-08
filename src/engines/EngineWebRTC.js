@@ -12,6 +12,7 @@
 
 import { logger } from '../utils/logger.js';
 import { createStreamTransport } from '../utils/streamTransport.js';
+import { decisionCompuertaMotor, errorRanuraOcupada } from '../utils/slotGuard.mjs';
 
 export class EngineWebRTC {
   constructor() {
@@ -88,6 +89,18 @@ export class EngineWebRTC {
     if (!stream) return null;
 
     const guestId = meta.id || meta.mobileId || `remote_${slot}`;
+
+    // Compuerta (Fase 2): una ranura con señal viva de OTRO invitado no
+    // se sobrescribe: se rechaza con error declarado. El mismo invitado
+    // (misma identidad o mismo stream) sí actualiza su propia ranura.
+    const previa = this.activeStreams.get(slot);
+    if (previa) {
+      const decision = decisionCompuertaMotor(
+        { stream: previa.stream, identidad: previa.guestId || null },
+        { stream, identidad: guestId },
+      );
+      if (decision === 'ocupada') throw errorRanuraOcupada(slot);
+    }
     const label = meta.label || `Cámara ${slot + 1} (Celular)`;
 
     const guestMeta = {
