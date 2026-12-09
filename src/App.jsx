@@ -30,6 +30,7 @@ import { CINTILLO_STYLES, getCintilloStyle } from './config/cintilloStyles.js';
 import { CINTILLO_PRESETS, resolveCintilloText, resolveCintilloSubtitle } from './config/cintilloPresets.js';
 import { CINTILLO_POSITION_OPTIONS } from './config/cintilloCameraMap.js';
 import { findAvailableRemoteCameraSlot, resolveRemoteCameraSlot, chooseReconnectCameraSlot, decidirColocacionRemotaCloud, fuentesDeOcupacion, elegirRanuraReadquisicion } from './utils/remoteCameraSlots.mjs';
+import { cameraRegistry } from './cameras/cameraRegistry.mjs';
 import { esEtiquetaLenteNoEstandar } from './utils/remoteCameraLens.mjs';
 import { componerFuentesPrograma } from './utils/nativeProgramSources.mjs';
 import { decidirReintentoReadquisicion, sumarIntentoReadquisicion, marcarReadquisicionAvisada, olvidarIntentosReadquisicion, entradaIntentos, REACQUIRE_INTERVAL_MS, REACQUIRE_MAX_ATTEMPTS } from './utils/reacquirePolicy.mjs';
@@ -58,7 +59,7 @@ import { PROGRAM_PROFILE_IDS, DEFAULT_PROGRAM_PROFILE_ID, getProgramProfile, isU
 import { usbTierConstraints, nextUsbTierDown, decideUsbOpenTier } from './utils/usbBudget.mjs';
 import { logger } from './utils/logger.js';
 import { version as APP_VERSION } from '../package.json';
-import { cameraHub, engineUSB, engineNetworkIP, engineWebRTC } from './engines/index.js';
+import { engineUSB, engineNetworkIP, engineWebRTC } from './engines/index.js';
 import { isNativeEngineEnabled, getNativeEngineConfig, FEATURE_FLAGS } from './config/featureFlags.js';
 import { VOICE_EFFECTS } from './utils/voiceEffectsProcessor.js';
 import { createStreamTransport } from './utils/streamTransport.js';
@@ -576,12 +577,30 @@ function PodcastStudioApp() {
   const [showConnectModal, setShowConnectModal] = useState(false);
   const [connectModalSlot, setConnectModalSlot] = useState(0);
   const [cameraDevices, setCameraDevices] = useState([]);
-  const [cameraMeta, setCameraMeta] = useState({});
+  // RECONSTRUCCION (2026-12-09): slotStreams y cameraMeta ya NO son
+  // estado propio: son el ESPEJO del registro unico de camaras
+  // (src/cameras/cameraRegistry.mjs), el unico dueno de las ranuras.
+  // Ningun camino escribe estos espejos: se alimentan solo de la
+  // suscripcion al registro (syncCameraMirrors). assignedSlotsRef es
+  // tambien espejo: slot -> deviceId de la reserva o de la camara.
+  const [cameraMeta, setCameraMeta] = useState(() => cameraRegistry.snapshot().meta);
   const cameraMetaRef = useRef(cameraMeta);
-  useEffect(() => { cameraMetaRef.current = cameraMeta; }, [cameraMeta]);
-  const [slotStreams, setSlotStreams] = useState({});
+  const [slotStreams, setSlotStreams] = useState(() => cameraRegistry.snapshot().streams);
   const slotStreamsRef = useRef(slotStreams);
-  useEffect(() => { slotStreamsRef.current = slotStreams; }, [slotStreams]);
+  const syncCameraMirrors = useCallback((snap) => {
+    const s = snap || cameraRegistry.snapshot();
+    slotStreamsRef.current = s.streams;
+    cameraMetaRef.current = s.meta;
+    const asignadas = {};
+    for (const e of s.list) asignadas[e.slot] = e.deviceId;
+    assignedSlotsRef.current = asignadas;
+    setSlotStreams(s.streams);
+    setCameraMeta(s.meta);
+  }, []);
+  useEffect(() => {
+    syncCameraMirrors();
+    return cameraRegistry.subscribe(syncCameraMirrors);
+  }, [syncCameraMirrors]);
 
   // Abrir modal de conexión dirigiendo automáticamente a la primera ranura libre
   const handleOpenConnectModal = useCallback((slotNumber) => {
@@ -2285,10 +2304,12 @@ function PodcastStudioApp() {
             const deviceIdVuelta = info?.deviceId || vTrack?.getSettings?.()?.deviceId || null;
             const labelVuelta = info?.label || vTrack?.label || 'Cámara';
             const metaVuelta = { deviceId: deviceIdVuelta, resolution: getVideoTrackResolution(stream), videoInfo: getVideoTrackInfo(stream), label: labelVuelta, type: info?.type || 'usb' };
-            slotStreamsRef.current = { ...slotStreamsRef.current, [escritura]: stream };
-            cameraMetaRef.current = { ...cameraMetaRef.current, [escritura]: metaVuelta };
-            setSlotStreams((prev) => ({ ...prev, [escritura]: stream }));
-            setCameraMeta((prev) => ({ ...prev, [escritura]: metaVuelta }));
+            const vuelta = cameraRegistry.place({ stream, meta: metaVuelta, requestedSlot: escritura });
+            if (!vuelta.ok) {
+              try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
+              restaurarRegistro('el registro unico rechazo la vuelta de la camara');
+              return;
+            }
             if (deviceIdVuelta) saveCameraToHistory({ deviceId: deviceIdVuelta, label: labelVuelta, type: metaVuelta.type, slot: escritura });
             if (escritura === 0) { localStreamRef.current = stream; setLocalStream(stream); }
             const sinEsta = { ...nativeReleasedCamsRef.current };
@@ -2352,10 +2373,7 @@ function PodcastStudioApp() {
             };
             setNativeReleasedTiles((prev) => ({ ...prev, [slotIdx]: { label: meta?.label || nombreCrudo } }));
             try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
-            const sinLiberada = { ...slotStreamsRef.current };
-            delete sinLiberada[slotIdx];
-            slotStreamsRef.current = sinLiberada;
-            setSlotStreams((prev) => { const next = { ...prev }; delete next[slotIdx]; return next; });
+            cameraRegistry.release(slotIdx, { force: true });
             if (slotIdx === 0) { localStreamRef.current = null; setLocalStream(null); }
             break; // un nombre de sourceNames -> una sola ranura
           }
@@ -2719,18 +2737,6 @@ function PodcastStudioApp() {
       try { slotStreams[removeIdx].getTracks().forEach(t => t.stop()); } catch (e) {}
     }
 
-    // 2. Re-indexar streams consecutivos desplazando slots posteriores
-    setSlotStreams(prev => {
-      const next = {};
-      let targetIdx = 0;
-      for (let i = 0; i < camSlots.length; i++) {
-        if (i === removeIdx) continue;
-        if (prev[i]) next[targetIdx] = prev[i];
-        targetIdx++;
-      }
-      return next;
-    });
-
     // 3. Re-indexar configuración de cámaras consecutivas
     setCamSettings(prev => {
       const next = {};
@@ -2745,18 +2751,6 @@ function PodcastStudioApp() {
 
     // 4. Re-indexar encuadres / crops de cámaras
     setCameraCrops(prev => {
-      const next = {};
-      let targetIdx = 0;
-      for (let i = 0; i < camSlots.length; i++) {
-        if (i === removeIdx) continue;
-        if (prev[i]) next[targetIdx] = prev[i];
-        targetIdx++;
-      }
-      return next;
-    });
-
-    // 5. Re-indexar metadatos y etiquetas
-    setCameraMeta(prev => {
       const next = {};
       let targetIdx = 0;
       for (let i = 0; i < camSlots.length; i++) {
@@ -2783,9 +2777,8 @@ function PodcastStudioApp() {
       }
       return next;
     };
-    slotStreamsRef.current = shiftSlotMap(slotStreamsRef.current);
-    cameraMetaRef.current = shiftSlotMap(cameraMetaRef.current);
-    assignedSlotsRef.current = shiftSlotMap(assignedSlotsRef.current);
+    cameraRegistry.release(removeIdx, { force: true });
+    cameraRegistry.compactFrom(removeIdx);
     nativeReleasedCamsRef.current = shiftSlotMap(nativeReleasedCamsRef.current);
     // colocacionCloud: claves y valores son índices de ranura.
     {
@@ -2797,8 +2790,6 @@ function PodcastStudioApp() {
       }
       colocacionCloudRef.current = next;
     }
-    try { cameraHub.reindexAfterRemoval(removeIdx); } catch (e) {}
-
     // 6. Re-indexar estados de silencio (mute)
     setCamMuted(prev => {
       const next = {};
@@ -2982,22 +2973,19 @@ function PodcastStudioApp() {
     }
   }, [activeCam, pvwCam, camSlots, audioRoutingMode, lockedAudioCam, isElectronMaster, dispatchRemoteCommand]);
   
-  const getCamStream = (id) => { 
+  const getCamStream = (id) => {
     const slotIdx = id - 1;
-    const hubStream = cameraHub.getSlotStream(slotIdx);
-    if (hubStream) {
-      const vTracks = hubStream.getVideoTracks ? hubStream.getVideoTracks() : [];
-      if (vTracks.length > 0 && !vTracks.every(t => t.readyState === 'ended')) {
-        return hubStream;
-      }
-    }
-    const st = slotStreams[slotIdx];
-    if (st) {
-      const vTracks = st.getVideoTracks ? st.getVideoTracks() : [];
-      if (vTracks.length === 0 || vTracks.every(t => t.readyState === 'ended')) {
-        return null;
-      }
-      return st;
+    // La imagen de una ranura sale del MAPA compuertado (slotStreams): es
+    // el que escriben todos los caminos con decision registrada. El Hub
+    // es un registro paralelo y SOLO rellena cuando el mapa no tiene
+    // camara viva en la ranura — un asiento viejo o mal asentado del Hub
+    // (Reconstruccion 2026-12-09: la imagen sale SOLO del espejo del
+    // registro unico; ya no existe registro paralelo que consultar.)
+    const delRegistro = slotStreams[slotIdx];
+    if (delRegistro) {
+      const vTracks = delRegistro.getVideoTracks ? delRegistro.getVideoTracks() : [];
+      if (vTracks.length > 0 && !vTracks.every(t => t.readyState === 'ended')) return delRegistro;
+      return null;
     }
     if (id === 1 && localStream) {
       const vTracks = localStream.getVideoTracks ? localStream.getVideoTracks() : [];
@@ -3568,14 +3556,13 @@ function PodcastStudioApp() {
   const attachSlotAudio = (slot, stream, videoDeviceId) => {
     const choice = getAudioChoiceForDevice(videoDeviceId);
     if (choice === 'none') {
-      setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: null, audioSourceBlocked: true } }));
+      cameraRegistry.updateMeta(slot, { audioDeviceId: null, audioSourceBlocked: true });
       return;
     }
     attachCameraAudio(stream, videoDeviceId, { audioSourceDeviceId: choice === 'camera' ? null : choice })
       .then(audioDeviceId => {
         if (audioDeviceId) {
-          cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId, audioSourceBlocked: false };
-          setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId, audioSourceBlocked: false } }));
+          cameraRegistry.updateMeta(slot, { audioDeviceId, audioSourceBlocked: false });
         }
       })
       .catch(() => {});
@@ -3605,8 +3592,7 @@ function PodcastStudioApp() {
           try { stream.removeTrack(t); } catch {}
         });
       }
-      cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId: null, audioSourceBlocked: true };
-      setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: null, audioSourceBlocked: true } }));
+      cameraRegistry.updateMeta(slot, { audioDeviceId: null, audioSourceBlocked: true });
       return;
     }
 
@@ -3617,10 +3603,11 @@ function PodcastStudioApp() {
           : { audio: { deviceId: { exact: choice }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
         const audioStream = await getUserMediaWithTimeout(audioConstraints, 3500);
         if (audioStream) {
-          slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: audioStream };
-          cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId: choice, audioSourceBlocked: false };
-          setSlotStreams(prev => ({ ...prev, [slot]: audioStream }));
-          setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId: choice, audioSourceBlocked: false } }));
+          // Un stream SOLO de audio no es una camara: no entra al
+          // registro de ranuras (que exige video vivo). Se conserva
+          // como flujo local si es la ranura principal, como antes se
+          // exponia via setLocalStream; la eleccion queda persistida
+          // por dispositivo y se aplica cuando la camara real llegue.
           if (slot === 0) {
             setLocalStream(audioStream);
             localStreamRef.current = audioStream;
@@ -3640,8 +3627,7 @@ function PodcastStudioApp() {
     }
 
     const audioDeviceId = await attachCameraAudio(stream, videoDeviceId, { audioSourceDeviceId: choice === 'camera' ? null : choice });
-    cameraMetaRef.current[slot] = { ...cameraMetaRef.current[slot], audioDeviceId, audioSourceBlocked: false };
-    setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], audioDeviceId, audioSourceBlocked: false } }));
+    cameraRegistry.updateMeta(slot, { audioDeviceId, audioSourceBlocked: false });
   };
 
   // Dispositivos de entrada de audio para el selector de fuente (se
@@ -3698,11 +3684,10 @@ function PodcastStudioApp() {
           if (vt && 'contentHint' in vt) vt.contentHint = 'motion';
 
           setLocalStream(stream);
-          setSlotStreams(prev => ({ ...prev, 0: stream }));
           const videoTrack = stream.getVideoTracks()[0];
           const devId = videoTrack?.getSettings?.()?.deviceId || effectiveDeviceId;
           const devLabel = videoTrack?.label || targetDev.label || 'Cámara 1 (Principal)';
-          setCameraMeta(prev => ({ ...prev, 0: { deviceId: devId, resolution: getVideoTrackResolution(stream), videoInfo: getVideoTrackInfo(stream), label: devLabel, type: 'usb' } }));
+          cameraRegistry.place({ stream, meta: { deviceId: devId, resolution: getVideoTrackResolution(stream), videoInfo: getVideoTrackInfo(stream), label: devLabel, type: 'usb' }, requestedSlot: 0 });
 
           // Adjuntar audio asociado en segundo plano sin congelar el video en pantalla.
           // v1.7.0 (Raíz C): pasa por attachSlotAudio — respeta la fuente
@@ -4225,116 +4210,52 @@ function PodcastStudioApp() {
             // vivo. Y TODA decisión (colocar / actualizar / rechazar)
             // queda registrada en el instrumento ([ranura]) con la
             // ocupación vista, para que el log diga por qué se decidió.
-            const fuentesOcupacion = {
-              streams: slotStreamsRef.current,
-              cameraMeta: cameraMetaRef.current,
-              assignedSlots: assignedSlotsRef.current,
-              liberadasAlMotor: nativeReleasedCamsRef.current,
-              localStreamActive: Boolean(localStreamRef.current),
-              // Identidad REAL del celular: la trae el transporte
-              // desde la oferta (deviceId persistente del teléfono).
-              // Con `cloud_<sala>` la reserva se juzgaba «de un
-              // extraño» y el propio dueño era desplazado de su
-              // ranura (raíz M2, 2026-12-08); la reserva del
-              // auto-despacho queda como respaldo y la sala como
-              // último recurso.
-              requestingDeviceId: deviceIdReal || assignedSlotsRef.current?.[slotIdx] || `cloud_${slotIdx}`,
-            };
-            const decision = decidirColocacionRemotaCloud({
-              sala: slotIdx,
-              colocaciones: colocacionCloudRef.current,
-              explicitSlot: slotIdx,
-              slotsCount: camSlotsRef.current?.length || 12,
-              streams: fuentesOcupacion.streams,
-              cameraMeta: fuentesOcupacion.cameraMeta,
-              assignedSlots: fuentesOcupacion.assignedSlots,
-              liberadasAlMotor: fuentesOcupacion.liberadasAlMotor,
-              localStreamActive: fuentesOcupacion.localStreamActive,
-              requestingDeviceId: fuentesOcupacion.requestingDeviceId,
-            });
-            if (decision.accion === 'rechazar') {
-              ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} ocupacionPedida=[${fuentesDeOcupacion(slotIdx, fuentesOcupacion).join(',') || 'libre'}] decision=rechazar destino=ninguna`);
+            // RECONSTRUCCION (2026-12-09): el registro unico decide y escribe.
+            // La sala pide su ranura; si la ocupa OTRA fuente, el celular
+            // cae en la primera libre (reubicada) sin tocar a la ocupante;
+            // sin libres, se rechaza. Una re-emision de la misma conexion
+            // o del mismo dispositivo actualiza SU ranura y nada mas.
+            const metaCloud = { deviceId: deviceIdReal || null, connectionId: `sala_${slotIdx}`, label: label || `Celular Remoto (CAM ${slotIdx + 1})`, type: 'remote' };
+            const entradaPrevia = cameraRegistry.get(slotIdx);
+            const esReemision = Boolean(entradaPrevia && !entradaPrevia.reserved && (entradaPrevia.connectionId === `sala_${slotIdx}` || (deviceIdReal && entradaPrevia.deviceId === deviceIdReal)));
+            let resCloud = cameraRegistry.place({ stream, meta: metaCloud, requestedSlot: slotIdx });
+            let reubicada = false;
+            if (!resCloud.ok && resCloud.reason === 'occupied') {
+              resCloud = cameraRegistry.place({ stream, meta: metaCloud });
+              reubicada = resCloud.ok;
+            }
+            if (!resCloud.ok) {
+              ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} decision=rechazar destino=ninguna motivo=${resCloud.reason}`);
               logger.warn(`[Cloud WebRTC] Sin ranuras libres para el celular de la sala ${slotIdx + 1}: no se reemplazó ninguna cámara.`);
               setMobileStatus(`Un celular llegó a CAM ${slotIdx + 1}, pero no hay ranuras libres: no se desconectó ninguna cámara.`);
               return;
             }
-            if (decision.reemision) {
-              // Re-emisión de pistas de una conexión ya colocada:
-              // solo se actualiza el stream EN SU ranura. Ninguna
-              // otra escritura, ninguna parada de tracks.
-              const placedSlot = decision.placedSlot;
-              ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} decision=actualizar (re-emisión, colocación viva) destino=CAM ${placedSlot + 1}`);
-              slotStreamsRef.current = { ...slotStreamsRef.current, [placedSlot]: stream };
-              setSlotStreams(prev => {
-                const next = { ...prev };
-                for (const [k, s] of Object.entries(next)) {
-                  if (Number(k) !== placedSlot && s === stream) delete next[k];
-                }
-                next[placedSlot] = stream;
-                return next;
-              });
-              setRemoteCams(prev => [
-                ...prev.filter(r => r.id !== `cloud_${placedSlot}`),
-                { id: `cloud_${placedSlot}`, stream, name: label || `Celular CAM ${placedSlot + 1}` }
-              ]);
-              return;
-            }
-            const decisionDespues = decision; // ancla: de aquí en adelante SOLO se coloca (primera vez)
-            const placedSlot = decisionDespues.placedSlot;
-            ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} ocupacionPedida=[${fuentesDeOcupacion(slotIdx, fuentesOcupacion).join(',') || 'libre'}] decision=colocar destino=CAM ${placedSlot + 1}${decisionDespues.reubicada ? ' reubicada=true' : ''}`);
+            const placedSlot = resCloud.slot;
             colocacionCloudRef.current[slotIdx] = placedSlot;
-            // Este camino también escribe los refs AL INSTANTE, como
-            // USB/WiFi/pantalla/modal: decidir contra refs que solo se
-            // sincronizan tras el render dejaba la colocación recién
-            // hecha invisible para la siguiente decisión cloud, y dos
-            // llegadas seguidas podían pisarse (raíz M3, 2026-12-08).
-            slotStreamsRef.current = { ...slotStreamsRef.current, [placedSlot]: stream };
-            cameraMetaRef.current = { ...cameraMetaRef.current, [placedSlot]: { deviceId: deviceIdReal || `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' } };
-            if (decisionDespues.reubicada) {
-              logger.log(`[Cloud WebRTC] CAM ${slotIdx + 1} estaba ocupada: el celular se colocó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
-              setMobileStatus(`CAM ${slotIdx + 1} estaba ocupada: el celular se conectó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
-            }
-            setSlotStreams(prev => {
-              const next = { ...prev };
-              for (const [k, s] of Object.entries(next)) {
-                if (Number(k) !== placedSlot && s === stream) delete next[k];
-              }
-              next[placedSlot] = stream;
-              return next;
-            });
+            ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} decision=${esReemision ? 'actualizar (re-emisión, colocación viva)' : 'colocar'} destino=CAM ${placedSlot + 1}${reubicada ? ' reubicada=true' : ''}`);
             setRemoteCams(prev => [
               ...prev.filter(r => r.id !== `cloud_${placedSlot}`),
               { id: `cloud_${placedSlot}`, stream, name: label || `Celular CAM ${placedSlot + 1}` }
             ]);
-            setCameraMeta(prev => {
-              const next = { ...prev };
-              for (const [k, meta] of Object.entries(next)) {
-                if (Number(k) !== placedSlot && (meta?.deviceId === `cloud_${placedSlot}` || meta?.deviceId === `cloud_${slotIdx}` || (deviceIdReal && meta?.deviceId === deviceIdReal))) {
-                  delete next[k];
-                }
-              }
-              next[placedSlot] = { deviceId: deviceIdReal || `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' };
-              return next;
-            });
-            if (!decisionDespues.reubicada) {
+            if (reubicada) {
+              logger.log(`[Cloud WebRTC] CAM ${slotIdx + 1} estaba ocupada: el celular se colocó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
+              setMobileStatus(`CAM ${slotIdx + 1} estaba ocupada: el celular se conectó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
+            } else {
               setMobileStatus(`Celular en vivo conectado en CAM ${placedSlot + 1}`);
             }
           });
           cloudTransport.on('streamDisconnected', slotIdx => {
             logger.log(`[Cloud WebRTC] Cámara desconectada en slot ${slotIdx + 1}`);
-            delete assignedSlotsRef.current[slotIdx];
-            // v3.3.1 (defecto 1): se limpia la ranura donde el stream
-            // quedó COLOCADO (puede no ser la de la sala si hubo
-            // reubicación al conectar).
+            // RECONSTRUCCION (2026-12-09): la desconexion libera SOLO la
+            // ranura de ESTA conexion (la sala): el registro la libera si
+            // la entrada sigue siendo de esta sala; si ya la ocupa otra
+            // fuente, no se toca. La reserva del dispositivo tambien cae.
             const placedSlot = colocacionCloudRef.current[slotIdx] ?? slotIdx;
             delete colocacionCloudRef.current[slotIdx];
-            // v3.3.3 (defecto A): la limpieza SOLO toca la ranura si
-            // sigue ocupada por ESTE celular. Si hoy la ocupa otra
-            // fuente (deviceId distinto), la desconexión de esta sala
-            // no puede limpiar la ranura ajena: la guarda de
-            // ocupación también protege contra escrituras de salida.
-            const metaColocada = cameraMetaRef.current?.[placedSlot];
-            if (metaColocada && metaColocada.deviceId !== `cloud_${placedSlot}` && slotStreamsRef.current?.[placedSlot]) {
+            const entrada = cameraRegistry.get(placedSlot);
+            const liberada = cameraRegistry.release(placedSlot, { connectionId: `sala_${slotIdx}` });
+            if (entrada?.deviceId) cameraRegistry.releaseReservation(entrada.deviceId);
+            if (!liberada) {
               logger.log(`[Cloud WebRTC] CAM ${placedSlot + 1} ya la ocupa otra fuente: la desconexión de la sala ${slotIdx + 1} no la toca.`);
               setRemoteCams(prev => prev.filter(r => r.id !== `cloud_${placedSlot}`));
               return;
@@ -4342,17 +4263,7 @@ function PodcastStudioApp() {
             if (placedSlot === 0) {
               setLocalStream(null);
             }
-            setSlotStreams(prev => {
-              const next = { ...prev };
-              delete next[placedSlot];
-              return next;
-            });
             setRemoteCams(prev => prev.filter(r => r.id !== `cloud_${placedSlot}`));
-            setCameraMeta(prev => {
-              const next = { ...prev };
-              delete next[placedSlot];
-              return next;
-            });
             if (activeCamRef.current === placedSlot + 1) {
               setActiveCam(1);
               updateBroadcastState({ activeCam: 1 });
@@ -4389,39 +4300,12 @@ function PodcastStudioApp() {
             const { deviceId, guestName } = ev?.payload || {};
             if (!deviceId) return;
 
-            // v3.3.4: el auto-despacho decide con las MISMAS fuentes
-            // que el resto de caminos — incluidas las cámaras
-            // prestadas al motor (ranura liberada = bloqueada) — y la
-            // decisión queda en el instrumento ([ranura]).
-            const fuentesDespacho = {
-              streams: slotStreamsRef.current,
-              cameraMeta: cameraMetaRef.current,
-              assignedSlots: assignedSlotsRef.current,
-              liberadasAlMotor: nativeReleasedCamsRef.current,
-              localStreamActive: Boolean(localStreamRef.current),
-              requestingDeviceId: deviceId,
-            };
-            // Estabilidad de la asignación: un dispositivo que YA
-            // tiene ranura reservada la CONSERVA al re-pedir (su
-            // página recargó o su conexión volvió). Decidir desde
-            // cero contra la foto de ocupación lo movía a la primera
-            // libre de ese instante y su cámara «saltaba» de ranura
-            // en cada reconexión, pisando el orden de las demás.
-            let targetSlot = null;
-            for (const [k, v] of Object.entries(assignedSlotsRef.current || {})) {
-              if (v === deviceId) { targetSlot = Number(k); break; }
-            }
-            if (targetSlot === null || Number.isNaN(targetSlot)) {
-              targetSlot = findAvailableRemoteCameraSlot({
-                slotsCount: camSlotsRef.current.length,
-                streams: fuentesDespacho.streams,
-                cameraMeta: fuentesDespacho.cameraMeta,
-                assignedSlots: fuentesDespacho.assignedSlots,
-                liberadasAlMotor: fuentesDespacho.liberadasAlMotor,
-                localStreamActive: fuentesDespacho.localStreamActive,
-                requestingDeviceId: deviceId,
-              });
-            }
+            // RECONSTRUCCION (2026-12-09): la reserva vive en el registro
+            // unico de camaras. Un dispositivo que ya tiene ranura
+            // (reserva o camara colocada) la CONSERVA al re-pedir; si no,
+            // el registro le reserva la primera libre; sin libres, null y
+            // se responde slot-full. Nadie decide contra fotos de mapas.
+            const targetSlot = cameraRegistry.reserve(deviceId);
 
             if (targetSlot === null) {
               ventanaDiagSend('ranura', `camino=auto-despacho dispositivo=${deviceId} pedida=primera-libre decision=rechazar destino=ninguna`);
@@ -4432,9 +4316,8 @@ function PodcastStudioApp() {
               }).catch(() => {});
               return;
             }
-            ventanaDiagSend('ranura', `camino=auto-despacho dispositivo=${deviceId} pedida=primera-libre ocupacionDestino=[${fuentesDeOcupacion(targetSlot, fuentesDespacho).join(',') || 'libre'}] decision=asignar destino=CAM ${targetSlot + 1}`);
+            ventanaDiagSend('ranura', `camino=auto-despacho dispositivo=${deviceId} pedida=primera-libre decision=asignar destino=CAM ${targetSlot + 1}`);
 
-            assignedSlotsRef.current[targetSlot] = deviceId;
             const assignedCam = targetSlot + 1;
             const assignedRoom = `studio_cam_${assignedCam}`;
             logger.log(`[Auto-Dispatch Master] Asignando CAM ${assignedCam} (${assignedRoom}) a ${deviceId}`);
@@ -4451,13 +4334,8 @@ function PodcastStudioApp() {
           });
 
           dispatchChannel.on('broadcast', { event: 'release-slot' }, (ev) => {
-            const { deviceId, slot } = ev?.payload || {};
-            if (slot != null) {
-              const s = parseInt(slot, 10) - 1;
-              if (assignedSlotsRef.current[s] === deviceId) {
-                delete assignedSlotsRef.current[s];
-              }
-            }
+            const { deviceId } = ev?.payload || {};
+            if (deviceId) cameraRegistry.releaseReservation(deviceId);
           });
 
           dispatchChannel.subscribe();
@@ -4494,103 +4372,55 @@ function PodcastStudioApp() {
 
           logger.log(`[WebRTC] Video en vivo recibido de celular ${id} (tracks: ${stableStream.getTracks().length})`);
 
-          let targetSlot = null;
-          // v3.3.4: las fuentes de ocupación de este camino incluyen
-          // las cámaras prestadas al motor (ranura liberada =
-          // bloqueada), igual que en los demás caminos, y la decisión
-          // queda registrada en el instrumento ([ranura]).
-          const fuentesOferta = {
-            streams: slotStreamsRef.current,
-            cameraMeta: cameraMetaRef.current,
-            assignedSlots: assignedSlotsRef.current,
-            liberadasAlMotor: nativeReleasedCamsRef.current,
-            localStreamActive: Boolean(localStreamRef.current),
-            requestingDeviceId: id,
-          };
+// RECONSTRUCCION (2026-12-09): el registro unico decide y escribe.
+          // El mismo celular (su deviceId = id de esta conexion) vuelve a
+          // SU ranura; la peticion de ranura manda solo si esta libre; si
+          // la ocupa otra, primera libre; sin libres, rechazo. La lente
+          // real se lee del track y queda en la etiqueta, como antes.
           const parsedOferta = slot != null ? parseInt(slot, 10) - 1 : NaN;
           const explicitOferta = (!isNaN(parsedOferta) && parsedOferta >= 0 && parsedOferta < 12) ? parsedOferta : null;
-          // Primero, la reconexión del MISMO celular: si su stream ya
-          // vive en una ranura, esa sigue siendo la suya.
-          for (let s = 1; s < 12; s++) {
-            if (slotStreamsRef.current[s] && slotStreamsRef.current[s].mobileId === id) {
-              targetSlot = s;
-              break;
-            }
-          }
-          const reutilizaOferta = targetSlot !== null;
-          if (targetSlot === null) {
-            // v3.3.1 (defecto 1): la ranura que trae la oferta es una
-            // PETICIÓN, no una orden: manda solo si está libre; si
-            // está ocupada, la remota va a la primera ranura libre y
-            // la ocupante NO se desconecta (la v3.3.0 la honraba sin
-            // mirar y pisaba la cámara que estuviera ahí).
-            const explicitSlot = explicitOferta;
-            targetSlot = resolveRemoteCameraSlot({
-              explicitSlot,
-              slotsCount: camSlotsRef.current.length,
-              streams: fuentesOferta.streams,
-              cameraMeta: fuentesOferta.cameraMeta,
-              assignedSlots: fuentesOferta.assignedSlots,
-              liberadasAlMotor: fuentesOferta.liberadasAlMotor,
-              localStreamActive: fuentesOferta.localStreamActive,
-              requestingDeviceId: id,
-            });
-            if (explicitSlot !== null && targetSlot !== null && targetSlot !== explicitSlot) {
-              logger.log(`[WebRTC] CAM ${explicitSlot + 1} estaba ocupada: el celular ${id} se asignó a CAM ${targetSlot + 1} sin desconectar ninguna cámara.`);
-              setMobileStatus(`CAM ${explicitSlot + 1} estaba ocupada: el celular se conectó en CAM ${targetSlot + 1}.`);
-            }
-          }
-          if (targetSlot === null) {
-            ventanaDiagSend('ranura', `camino=oferta-webrtc dispositivo=${id} pedida=${explicitOferta !== null ? `CAM ${explicitOferta + 1}` : 'primera-libre'}${explicitOferta !== null ? ` ocupacionPedida=[${fuentesDeOcupacion(explicitOferta, fuentesOferta).join(',') || 'libre'}]` : ''} decision=rechazar destino=ninguna`);
-            logger.warn('[RemoteCam] No hay ranuras disponibles para esta cámara móvil.');
-            return;
-          }
-          ventanaDiagSend('ranura', `camino=oferta-webrtc dispositivo=${id} pedida=${explicitOferta !== null ? `CAM ${explicitOferta + 1}` : 'primera-libre'}${explicitOferta !== null ? ` ocupacionPedida=[${fuentesDeOcupacion(explicitOferta, fuentesOferta).join(',') || 'libre'}]` : ''} decision=${reutilizaOferta ? 'reutilizar (mismo celular)' : (explicitOferta !== null && targetSlot !== explicitOferta ? 'reubicar' : 'colocar')} destino=CAM ${targetSlot + 1}`);
-
-          // v3.3.3 (defecto B): la lente REALMENTE servida por el
-          // celular se lee del track recibido (su label refleja el
-          // dispositivo de captura en el estudio; la página además la
-          // publica en su presencia como lensLabel) y queda VISIBLE
-          // en la etiqueta de la cámara: si es una lente no estándar
-          // (ultra gran angular / tele — el ojo de pez), se declara
-          // con «lente no estándar» en vez de esconderlo.
           const trackVideoVivo = stableStream.getVideoTracks().find(t => t.readyState !== 'ended');
           const lensLabel = trackVideoVivo?.label || '';
-          const nombreCamara = name ? (role === 'student' ? `Alumno: ${name}` : name) : `Celular Wi-Fi (CAM ${targetSlot + 1})`;
-          const etiquetaCamara = lensLabel
+          const nombreBase = name ? (role === 'student' ? `Alumno: ${name}` : name) : null;
+          const etiquetaBase = lensLabel
             ? (esEtiquetaLenteNoEstandar(lensLabel)
-              ? `${nombreCamara} · ⚠ lente no estándar: ${lensLabel}`
-              : `${nombreCamara} · ${lensLabel}`)
-            : nombreCamara;
+              ? `${nombreBase || 'Celular Wi-Fi'} · ⚠ lente no estándar: ${lensLabel}`
+              : `${nombreBase || 'Celular Wi-Fi'} · ${lensLabel}`)
+            : (nombreBase || 'Celular Wi-Fi');
           if (lensLabel && esEtiquetaLenteNoEstandar(lensLabel)) {
             logger.warn(`[WebRTC] El celular ${id} entró con una lente NO estándar («${lensLabel}»): la imagen puede verse con ojo de pez.`);
           }
-
+          const metaLan = { deviceId: id, connectionId: id, label: etiquetaBase, type: 'mobile', lensLabel: lensLabel || undefined };
+          const duenoPrevio = cameraRegistry.slotOfDevice(id);
+          let resLan = cameraRegistry.place({ stream: stableStream, meta: metaLan, requestedSlot: explicitOferta });
+          let reubicLan = false;
+          if (!resLan.ok && resLan.reason === 'occupied') {
+            resLan = cameraRegistry.place({ stream: stableStream, meta: metaLan });
+            reubicLan = resLan.ok;
+          }
+          if (!resLan.ok) {
+            ventanaDiagSend('ranura', `camino=oferta-webrtc dispositivo=${id} pedida=${explicitOferta !== null ? `CAM ${explicitOferta + 1}` : 'primera-libre'} decision=rechazar destino=ninguna motivo=${resLan.reason}`);
+            logger.warn('[RemoteCam] No hay ranuras disponibles para esta cámara móvil.');
+            return;
+          }
+          const targetSlot = resLan.slot;
+          if (!nombreBase) {
+            const etiquetaFinal = lensLabel
+              ? (esEtiquetaLenteNoEstandar(lensLabel)
+                ? `Celular Wi-Fi (CAM ${targetSlot + 1}) · ⚠ lente no estándar: ${lensLabel}`
+                : `Celular Wi-Fi (CAM ${targetSlot + 1}) · ${lensLabel}`)
+              : `Celular Wi-Fi (CAM ${targetSlot + 1})`;
+            cameraRegistry.updateMeta(targetSlot, { label: etiquetaFinal });
+          }
+          ventanaDiagSend('ranura', `camino=oferta-webrtc dispositivo=${id} pedida=${explicitOferta !== null ? `CAM ${explicitOferta + 1}` : 'primera-libre'} decision=${duenoPrevio === targetSlot ? 'reutilizar (mismo celular)' : (reubicLan ? 'reubicar' : 'colocar')} destino=CAM ${targetSlot + 1}`);
+          if (reubicLan) {
+            logger.log(`[WebRTC] CAM ${explicitOferta + 1} estaba ocupada: el celular ${id} se asignó a CAM ${targetSlot + 1} sin desconectar ninguna cámara.`);
+            setMobileStatus(`CAM ${explicitOferta + 1} estaba ocupada: el celular se conectó en CAM ${targetSlot + 1}.`);
+          }
           setRemoteCams(prev => {
-            const filtered = prev.filter(s => s.id !== id);
-            return [...filtered, { id, stream: stableStream, name: etiquetaCamara, lensLabel: lensLabel || undefined }];
-          });
-
-          setSlotStreams(prevStreams => {
-            const next = { ...prevStreams };
-            for (const [k, s] of Object.entries(next)) {
-              if (Number(k) !== targetSlot && s === stableStream) delete next[k];
-            }
-            next[targetSlot] = stableStream;
-            return next;
-          });
-          setCameraMeta(prevMeta => {
-            const next = { ...prevMeta };
-            for (const [k, meta] of Object.entries(next)) {
-              if (Number(k) !== targetSlot && meta?.deviceId === id) delete next[k];
-            }
-            next[targetSlot] = {
-              deviceId: id,
-              label: etiquetaCamara,
-              type: 'mobile',
-              lensLabel: lensLabel || undefined
-            };
-            return next;
+            const filtered = prev.filter(s2 => s2.id !== id);
+            const etiquetaFinal = cameraRegistry.get(targetSlot)?.meta?.label || etiquetaBase;
+            return [...filtered, { id, stream: stableStream, name: etiquetaFinal, lensLabel: lensLabel || undefined }];
           });
         };
 
@@ -4699,26 +4529,9 @@ function PodcastStudioApp() {
         }
         delete candidateBuffers.current[id];
 
-        // Liberar el slot de cámara correspondiente y dejarlo en 'Sin señal'
-        setCameraMeta(prevMeta => {
-          const nextMeta = { ...prevMeta };
-          let targetSlot = null;
-          for (const [slot, meta] of Object.entries(nextMeta)) {
-            if (meta && meta.deviceId === id) {
-              targetSlot = slot;
-              delete nextMeta[slot];
-              break;
-            }
-          }
-          if (targetSlot !== null) {
-            setSlotStreams(prevStreams => {
-              const nextStreams = { ...prevStreams };
-              delete nextStreams[targetSlot];
-              return nextStreams;
-            });
-          }
-          return nextMeta;
-        });
+        // Liberar SU ranura en el registro (solo la suya: el registro
+        // verifica la identidad antes de liberar).
+        cameraRegistry.releaseByDevice(id);
       });
     }
 
@@ -5567,8 +5380,7 @@ function PodcastStudioApp() {
     const activeDevId = activeVideoTrack?.getSettings?.()?.deviceId;
 
     if (activeVideoTrack && activeVideoTrack.readyState === 'live' && (activeDevId === deviceId || !deviceId)) {
-      setSlotStreams(prev => ({ ...prev, [slot]: currentStream }));
-      setCameraMeta(prev => ({ ...prev, [slot]: { deviceId, label: label || 'Cámara USB', type: 'usb' } }));
+      cameraRegistry.place({ stream: currentStream, meta: { deviceId, label: label || 'Cámara USB', type: 'usb' }, requestedSlot: slot });
       if (slot === 0) setLocalStream(currentStream);
       return currentStream;
     }
@@ -5636,13 +5448,13 @@ function PodcastStudioApp() {
         vTrack.contentHint = 'motion';
       }
       usbConnectInFlightRef.current.delete(flightKey);
-      slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
       const videoInfo = getVideoTrackInfo(stream);
       const usbMeta = { deviceId, resolution: getVideoTrackResolution(stream), videoInfo, label: label || 'Cámara USB', type: 'usb' };
-      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: usbMeta };
-      cameraHub.registerSlot(slot, 'usb', stream, usbMeta);
-      setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-      setCameraMeta(prev => ({ ...prev, [slot]: usbMeta }));
+      const colocada = cameraRegistry.place({ stream, meta: usbMeta, requestedSlot: slot });
+      if (!colocada.ok) {
+        try { stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
+        throw new Error(`CAM ${slot + 1} está ocupada: la cámara USB no reemplazó a ninguna cámara.`);
+      }
       if (nativeReleasedCamsRef.current?.[slot]) {
         const sinLiberada = { ...nativeReleasedCamsRef.current };
         delete sinLiberada[slot];
@@ -5742,18 +5554,16 @@ function PodcastStudioApp() {
     }
 
     try {
-      const res = await cameraHub.connectCamera('wifi', slot, {
+      const res = await engineNetworkIP.connectStream(slot, {
         url,
         label: label || `WiFi Cam ${slot + 1}`,
       });
       const stream = res?.stream;
       if (!stream) throw new Error('No se pudo conectar a la cámara Wi-Fi / IP');
 
-      slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
       const meta = res?.meta || { url, label: label || `WiFi Cam ${slot + 1}`, type: 'wifi' };
-      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: meta };
-      setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-      setCameraMeta(prev => ({ ...prev, [slot]: meta }));
+      const colocada = cameraRegistry.place({ stream, meta, requestedSlot: slot });
+      if (!colocada.ok) throw new Error(`CAM ${slot + 1} está ocupada: la cámara Wi-Fi no reemplazó a ninguna cámara.`);
       if (slot === 0) setLocalStream(stream);
       if (slot >= camSlots.length && slot < 12) {
         const expandedSlots = Array.from({ length: slot + 1 }, (_, i) => i + 1);
@@ -5792,18 +5602,16 @@ function PodcastStudioApp() {
     }
 
     try {
-      const res = await cameraHub.connectCamera('screen', slot, {
+      const res = await engineUSB.acquireScreenStream(slot, {
         sourceId,
         label: label || `Ventana PC (CAM ${slot + 1})`,
       });
       const stream = res?.stream;
       if (!stream) throw new Error('No se pudo capturar la ventana seleccionada');
 
-      slotStreamsRef.current = { ...slotStreamsRef.current, [slot]: stream };
       const meta = res?.meta || { deviceId: sourceId, label: label || `Ventana PC (CAM ${slot + 1})`, type: 'screen' };
-      cameraMetaRef.current = { ...cameraMetaRef.current, [slot]: meta };
-      setSlotStreams(prev => ({ ...prev, [slot]: stream }));
-      setCameraMeta(prev => ({ ...prev, [slot]: meta }));
+      const colocada = cameraRegistry.place({ stream, meta, requestedSlot: slot });
+      if (!colocada.ok) throw new Error(`CAM ${slot + 1} está ocupada: la captura de pantalla no reemplazó a ninguna cámara.`);
       if (slot === 0) setLocalStream(stream);
       if (slot >= camSlots.length && slot < 12) {
         const expandedSlots = Array.from({ length: slot + 1 }, (_, i) => i + 1);
@@ -5825,94 +5633,35 @@ function PodcastStudioApp() {
   };
 
   const handleAssignRemoteStream = (remoteStream, slot, label, meta = {}) => {
-    // v3.3.1 (defecto 1): asignar una remota NUNCA expulsa a la
-    // ocupante (la v3.3.0 detenía sus tracks y pisaba la ranura). Si
-    // la ranura pedida está ocupada por otra fuente, la remota se
-    // reubica a la primera libre y se avisa; sin ranuras libres, no se
-    // asigna y se devuelve null. Devuelve la ranura donde quedó.
-    //
-    // v3.3.3 (defecto A): REUTILIZACIÓN por identidad — si ESTE stream
-    // o ESTE dispositivo remoto ya quedó colocado en una ranura, la
-    // llamada es una actualización de ESA colocación (los caminos que
-    // re-emiten la llegada de una remota ya conectada no pueden
-    // re-colocarla contra la ocupación de hoy, igual que en el
-    // transporte cloud).
-    // v3.3.4: la ocupación se juzga con las fuentes COMPLETAS del
-    // predicado único (fuentesDeOcupacion): hasta la v3.3.3 este
-    // camino solo miraba el stream de la ranura pedida (y la señal
-    // local de CAM 1) — una ranura sin stream en ese instante (su
-    // cámara prestada al motor, o readquirida «a medias» sin meta)
-    // se leía libre y la remota la pisaba. Ahora cuentan también la
-    // meta, la reserva del auto-despacho y el registro de liberadas
-    // al motor. Toda decisión queda en el instrumento ([ranura]).
-    const fuentesModal = {
-      streams: slotStreams,
-      cameraMeta,
-      assignedSlots: assignedSlotsRef.current,
-      liberadasAlMotor: nativeReleasedCamsRef.current,
-      localStreamActive: Boolean(localStream),
-      requestingDeviceId: meta.id,
-    };
-    if (remoteStream) {
-      const yaColocada = Object.keys(slotStreams).find(k => slotStreams[k] === remoteStream)
-        ?? (meta.id ? Object.keys(slotStreams).find(k => slotStreams[k]?.mobileId && slotStreams[k].mobileId === meta.id) : undefined)
-        ?? (meta.id ? Object.keys(cameraMeta).find(k => cameraMeta[k]?.deviceId === meta.id && (cameraMeta[k]?.type === 'remote' || cameraMeta[k]?.type === 'mobile')) : undefined);
-      if (yaColocada !== undefined) {
-        const idx = Number(yaColocada);
-        ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} decision=reutilizar (ya colocada) destino=CAM ${idx + 1}`);
-        try {
-          cameraHub.connectCamera('remote', idx, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${idx}`, label: label || `Cámara ${idx + 1}` } });
-        } catch (e) {
-          // La compuerta manda (raíz M4, 2026-12-08): si el Hub ve la
-          // ranura ocupada por otra fuente, NO se escribe nada — antes
-          // el catch se tragaba el SLOT_OCCUPIED y la escritura de
-          // abajo pisaba a la ocupante igual. La cámara ya colocada
-          // queda como está; solo se declara el rechazo.
-          ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} decision=compuerta-rechaza destino=CAM ${idx + 1}`);
-          return idx;
-        }
-        setSlotStreams(prev => ({ ...prev, [idx]: remoteStream }));
-        return idx;
-      }
+    // RECONSTRUCCION (2026-12-09): asignar una remota pasa por el
+    // registro unico, como todos los caminos. La conocida (deviceId o el
+    // mismo stream) se actualiza en SU ranura; la pedida manda si esta
+    // libre; si la ocupa otra, primera libre con aviso; sin libres, no
+    // se asigna. Nadie expulsa a la ocupante.
+    if (!remoteStream) return null;
+    const identidadModal = meta.deviceId || meta.id || null;
+    const metaReg = { ...meta, deviceId: identidadModal, label: label || `Cámara ${slot + 1}`, type: meta.type || 'remote' };
+    const previa = identidadModal ? cameraRegistry.slotOfDevice(identidadModal) : null;
+    let res = cameraRegistry.place({ stream: remoteStream, meta: metaReg, requestedSlot: slot });
+    let reubic = false;
+    if (!res.ok && res.reason === 'occupied') {
+      res = cameraRegistry.place({ stream: remoteStream, meta: metaReg });
+      reubic = res.ok;
     }
-    let targetSlot = slot;
-    const ocupadaPorOtra = fuentesDeOcupacion(slot, fuentesModal).length > 0;
-    if (ocupadaPorOtra) {
-      targetSlot = findAvailableRemoteCameraSlot({
-        slotsCount: camSlots.length,
-        streams: slotStreams,
-        cameraMeta,
-        assignedSlots: assignedSlotsRef.current,
-        liberadasAlMotor: nativeReleasedCamsRef.current,
-        localStreamActive: Boolean(localStream),
-        requestingDeviceId: meta.id,
-      });
-      if (targetSlot === null) {
-        ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} ocupacionPedida=[${fuentesDeOcupacion(slot, fuentesModal).join(',') || 'libre'}] decision=rechazar destino=ninguna`);
-        showToast(`CAM ${slot + 1} está ocupada y no hay ranuras libres: la cámara remota NO reemplazó a ninguna cámara.`, 'error', 8000);
-        return null;
-      }
-      ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} ocupacionPedida=[${fuentesDeOcupacion(slot, fuentesModal).join(',') || 'libre'}] decision=reubicar destino=CAM ${targetSlot + 1}`);
-      showToast(`CAM ${slot + 1} está ocupada: la cámara remota se asignó a CAM ${targetSlot + 1} sin desconectar la que estaba.`, 'info', 7000);
-    } else {
-      ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} ocupacionPedida=[libre] decision=asignar destino=CAM ${targetSlot + 1}`);
-    }
-    try {
-      cameraHub.connectCamera('remote', targetSlot, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${targetSlot}`, label: label || `Cámara ${targetSlot + 1}` } });
-    } catch (e) {
-      // La compuerta manda (raíz M4, 2026-12-08): un SLOT_OCCUPIED del
-      // Hub detiene la colocación — no se escribe la ranura.
-      ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} decision=compuerta-rechaza destino=CAM ${targetSlot + 1}`);
-      showToast(`El Hub rechazó colocar la cámara remota en CAM ${targetSlot + 1} porque la ranura está ocupada: no se reemplazó a ninguna cámara.`, 'error', 8000);
+    if (!res.ok) {
+      ventanaDiagSend('ranura', `camino=modal dispositivo=${identidadModal || 'remota'} pedida=CAM ${slot + 1} decision=rechazar destino=ninguna motivo=${res.reason}`);
+      showToast(`CAM ${slot + 1} está ocupada y no hay ranuras libres: la cámara remota NO reemplazó a ninguna cámara.`, 'error', 8000);
       return null;
     }
-    slotStreamsRef.current = { ...slotStreamsRef.current, [targetSlot]: remoteStream };
-    setSlotStreams(prev => ({ ...prev, [targetSlot]: remoteStream }));
-    setCameraMeta(prev => ({
-      ...prev,
-      [targetSlot]: { deviceId: meta.id || `remote_${targetSlot}`, label: label || `Cámara ${targetSlot + 1}`, type: 'remote', ...meta }
-    }));
-    saveCameraToHistory({ deviceId: meta.id || `remote_${targetSlot}`, label: label || `Cámara ${targetSlot + 1}`, type: 'remote', slot: targetSlot });
+    const targetSlot = res.slot;
+    if (!label) cameraRegistry.updateMeta(targetSlot, { label: `Cámara ${targetSlot + 1}` });
+    ventanaDiagSend('ranura', `camino=modal dispositivo=${identidadModal || 'remota'} pedida=CAM ${slot + 1} decision=${previa === targetSlot ? 'reutilizar (ya colocada)' : (reubic ? 'reubicar' : 'asignar')} destino=CAM ${targetSlot + 1}`);
+    if (reubic) {
+      showToast(`CAM ${slot + 1} está ocupada: la cámara remota se asignó a CAM ${targetSlot + 1} sin desconectar la que estaba.`, 'info', 7000);
+    }
+    if (identidadModal) {
+      saveCameraToHistory({ deviceId: identidadModal, label: label || `Cámara ${targetSlot + 1}`, type: 'remote', slot: targetSlot });
+    }
     if (targetSlot === 0) setLocalStream(remoteStream);
     return targetSlot;
   };
@@ -5955,12 +5704,18 @@ function PodcastStudioApp() {
   }, [camSlots, slotStreams, cameraMeta, localStream, handleWifiConnect, handleUsbConnect]);
 
   const handleDisconnectSlot = async (slot) => {
-    // 0. Liberar ranura en el Conmutador Central (CameraHub y su motor respectivo)
+    // 0. Liberar el motor que alimenta la ranura (segun su tipo) y la
+    // ranura en el registro unico: esta es LA desconexion manual, la
+    // unica via que libera una ranura ocupada (regla de Luis).
     try {
-      await cameraHub.disconnectSlot(slot);
+      const tipoEntrada = cameraRegistry.get(slot)?.meta?.type;
+      if (tipoEntrada === 'usb' || tipoEntrada === 'screen') engineUSB.releaseStream(slot);
+      else if (tipoEntrada === 'wifi') engineNetworkIP.disconnectStream(slot);
+      else if (tipoEntrada === 'remote' || tipoEntrada === 'mobile') { try { await engineWebRTC.releaseGuestStream(slot); } catch (e) {} }
     } catch (e) {
-      logger.warn(`[handleDisconnectSlot] Error en cameraHub.disconnectSlot(${slot}):`, e);
+      logger.warn(`[handleDisconnectSlot] Error liberando el motor de CAM ${slot + 1}:`, e);
     }
+    cameraRegistry.release(slot, { force: true });
 
     // 1. Desconectar y liberar transporte WebRTC cloud si existe
     if (cloudTransportRef.current) {
@@ -5982,28 +5737,18 @@ function PodcastStudioApp() {
       delete candidateBuffers.current[localStreamId];
     }
 
-    // 3. Detener tracks y limpiar MediaStream
+    // 3. Detener tracks del stream que ocupaba la ranura
     if (slotStreams[slot]) {
       try { slotStreams[slot].getTracks().forEach(t => t.stop()); } catch (e) {}
-      setSlotStreams(prev => {
-        const next = { ...prev };
-        delete next[slot];
-        return next;
-      });
     }
     if (slot === 0 && localStream) {
       try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       setLocalStream(null);
     }
 
-    // 4. Limpiar metadatos y listas de cámaras remotas
-    delete assignedSlotsRef.current[slot];
+    // 4. Limpiar la lista de remotas (la meta y la reserva ya cayeron
+    // con la liberacion del registro: los espejos se sincronizan solos)
     setRemoteCams(prev => prev.filter(r => r.id !== `cloud_${slot}` && (!localStreamId || r.id !== localStreamId)));
-    setCameraMeta(prev => {
-      const next = { ...prev };
-      delete next[slot];
-      return next;
-    });
 
     // 4b. v3.3.4: si la cámara de esta ranura estaba PRESTADA al motor
     // nativo (sin stream en la ventana), la desconexión manual cancela
@@ -6038,7 +5783,7 @@ function PodcastStudioApp() {
 
   const handleRenameSlot = (slot, label) => {
     const camId = slot + 1;
-    setCameraMeta(prev => ({ ...prev, [slot]: { ...prev[slot], label } }));
+    cameraRegistry.updateMeta(slot, { label });
     setCameraBadges(prev => {
       const next = {
         ...prev,
@@ -9978,23 +9723,11 @@ function PodcastStudioApp() {
         cameraSlots={camSlots}
         cameraMeta={cameraMeta}
         onUpdateCameraMeta={(slot, meta) => {
-          setCameraMeta(prev => ({
-            ...prev,
-            [slot]: meta,
-          }));
+          cameraRegistry.updateMeta(slot, meta);
         }}
         cameraLevels={camAudioLevels}
         slotStreams={slotStreams}
-        onDisconnectSlot={(slot) => {
-          if (slotStreams[slot]) {
-            slotStreams[slot].getTracks().forEach(t => t.stop());
-            setSlotStreams(prev => {
-              const copy = { ...prev };
-              delete copy[slot];
-              return copy;
-            });
-          }
-        }}
+        onDisconnectSlot={(slot) => { handleDisconnectSlot(slot); }}
         autoCintilloEnabled={autoSpeakerCintilloEnabled}
         onToggleAutoCintillo={() => setAutoSpeakerCintilloEnabled(v => !v)}
         onTriggerSpeakerCintillo={(slotNum) => {

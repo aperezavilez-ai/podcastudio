@@ -41,3 +41,35 @@ export function errorRanuraOcupada(slot) {
   err.code = 'SLOT_OCCUPIED';
   return err;
 }
+
+// ---------------------------------------------------------------------------
+// Identidad de una meta para la compuerta: SOLO identificadores de la
+// FUENTE (deviceId persistente, URL de una camara IP, id real de la
+// conexion). Un id derivado de la RANURA ("remote_3") NO es identidad:
+// nombra el destino, no a la fuente, y dos camaras distintas escritas en
+// la misma ranura compartirian ese "id" — la compuerta las leeria como
+// "la misma" y dejaria pasar la sobrescritura. Esos ids se descartan.
+// ---------------------------------------------------------------------------
+export function identidadDeMeta(meta) {
+  if (!meta) return null;
+  if (meta.deviceId) return String(meta.deviceId);
+  if (meta.url) return String(meta.url);
+  const id = meta.id ? String(meta.id) : '';
+  if (id && !/^remote_\d+$/.test(id)) return id;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Que stream se MUESTRA en una ranura. El mapa compuertado (slotStreams,
+// el que escriben todos los caminos con decision registrada) es la UNICA
+// fuente de verdad de la imagen: si tiene una camara viva, esa se ve. El
+// registro paralelo del Hub solo rellena cuando el mapa no tiene nada
+// vivo en la ranura — jamas puede cambiar la imagen de una ranura que el
+// mapa ya tiene ocupada (un asiento viejo o mal asentado del Hub no
+// secuestra la vista aunque su stream siga "vivo").
+// ---------------------------------------------------------------------------
+export function elegirStreamVisible(delMapa, delHub) {
+  if (streamVivo(delMapa)) return delMapa;
+  if (streamVivo(delHub)) return delHub;
+  return null;
+}

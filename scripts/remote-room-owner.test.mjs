@@ -90,11 +90,13 @@ test('cableado: el celular se identifica (deviceId en la oferta) y obedece room-
   assert.match(r, /connectionId: previousConnectionId/);
 });
 
-test('cableado: el estudio decide con la identidad de la reserva y escribe los refs al instante', () => {
+test('cableado: el estudio coloca por el registro unico con la identidad real del dispositivo', () => {
   const a = read('src/App.jsx');
-  assert.match(a, /requestingDeviceId: deviceIdReal \|\| assignedSlotsRef\.current\?\.\[slotIdx\] \|\| `cloud_\$\{slotIdx\}`/);
-  // M4: el rechazo del Hub detiene la colocación del modal.
-  assert.match(a, /decision=compuerta-rechaza/);
+  assert.match(a, /deviceId: deviceIdReal \|\| null, connectionId: `sala_\$\{slotIdx\}`/);
+  assert.match(a, /cameraRegistry\.place\(\{ stream, meta: metaCloud, requestedSlot: slotIdx \}\)/);
+  // M4 (reconstruido): un rechazo del registro detiene la colocación
+  // del modal: sin escritura y con el rechazo en el instrumento.
+  assert.match(a, /camino=modal dispositivo=\$\{identidadModal \|\| 'remota'\} pedida=CAM \$\{slot \+ 1\} decision=rechazar/);
 });
 
 test('cableado: el lanzador confirma la muerte antes de lanzar y ya no muere a los 60 s', () => {

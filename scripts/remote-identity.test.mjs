@@ -70,15 +70,16 @@ test('cloud: el transporte entrega el deviceId real al estudio y la meta lo nomb
     'streamConnected lleva el deviceId real del celular');
   assert.ok(appSource.includes('(stream, label, deviceIdReal)'),
     'el estudio recibe el deviceId real');
-  assert.ok(appSource.includes('deviceIdReal || assignedSlotsRef.current?.[slotIdx]'),
+  assert.ok(appSource.includes('connectionId: `sala_${slotIdx}`'),
     'la decisión cloud juzga con la identidad real, no con la sala');
-  assert.ok(appSource.includes('deviceId: deviceIdReal || `cloud_${placedSlot}`'),
+  assert.ok(appSource.includes('deviceId: deviceIdReal || null'),
     'la meta de la ranura nombra al dispositivo real');
 });
 
 test('cloud: el auto-despacho conserva la ranura ya asignada al mismo dispositivo', () => {
-  const idxReserva = appSource.indexOf('if (v === deviceId) { targetSlot = Number(k); break; }');
-  const idxBuscar = appSource.indexOf('targetSlot = findAvailableRemoteCameraSlot({');
-  assert.ok(idxReserva > 0, 'el despacho busca primero la reserva vigente del dispositivo');
-  assert.ok(idxBuscar > idxReserva, 'solo si no tiene ranura se busca la primera libre');
+  // Reconstruccion 2026-12-09: la conservacion vive DENTRO del registro
+  // (reserve devuelve la ranura vigente del dispositivo o la primera
+  // libre): el despacho ya no decide contra fotos de mapas.
+  assert.ok(appSource.includes('const targetSlot = cameraRegistry.reserve(deviceId);'),
+    'el despacho no reserva por el registro unico');
 });

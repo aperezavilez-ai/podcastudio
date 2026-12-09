@@ -361,7 +361,7 @@ test('v3.3.1 · fuente: el modal ya NO reubica en silencio (fuera el override a 
 
 test('v3.3.1 · fuente: App.jsx resuelve remotas con la regla y declara la negativa de programa', () => {
   const app = leer('src/App.jsx');
-  assert.ok(app.includes('resolveRemoteCameraSlot({'), 'assignSlotOnce debe resolver la explícita contra la ocupación');
+  assert.ok(app.includes('cameraRegistry.place({ stream: stableStream, meta: metaLan, requestedSlot: explicitOferta })'), 'assignSlotOnce debe colocar por el registro unico (reconstruccion 2026-12-09)');
   assert.ok(app.includes('chooseReconnectCameraSlot({'), 'la reconexión debe usar las reglas (b)/(c)');
   assert.ok(app.includes('PROGRAMA_NO_DISPONIBLE'), 'la app debe reconocer la negativa previa del motor');
   assert.ok(app.includes('componerFuentesPrograma({'), 'la composición de fuentes debe salir de la función pura');

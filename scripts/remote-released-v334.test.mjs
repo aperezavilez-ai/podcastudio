@@ -247,14 +247,18 @@ test('v3.3.4: la reconexión de una cámara guardada tampoco aterriza en una ran
   assert.equal(slot, 2, 'su ranura anterior está prestada al motor: va a la primera libre');
 });
 
-test('v3.3.4: cableado — TODOS los caminos de App.jsx alimentan el registro de liberadas', () => {
+test('v3.3.4: cableado — los caminos que deciden fuera del registro alimentan el registro de liberadas', () => {
+  // Reconstruccion 2026-12-09: cloud, auto-despacho y oferta WebRTC ya
+  // no deciden contra fotos de ocupacion: coloca el registro unico (la
+  // ranura prestada al motor queda LIBRE en el registro al prestarse, y
+  // la camara que vuelve se reubica sin expulsar a nadie). Los caminos
+  // que aun juzgan ocupacion en App (USB/WiFi/pantalla/reconexion y el
+  // modal de conexion) siguen alimentando las liberadas al predicado.
   const ocurrencias = appSource.split('liberadasAlMotor: nativeReleasedCamsRef.current').length - 1;
-  assert.ok(ocurrencias >= 5, `se esperaban ≥5 alimentaciones directas desde el ref y hay ${ocurrencias} (cloud, auto-despacho, oferta WebRTC, modal ×2, reconexión)`);
-  assert.ok(appSource.includes('liberadasAlMotor: fuentesOcupacion.liberadasAlMotor'), 'el handler cloud pasa las liberadas a la decisión');
-  assert.ok(appSource.includes('liberadasAlMotor: fuentesDespacho.liberadasAlMotor'), 'el auto-despacho pasa las liberadas');
-  assert.ok(appSource.includes('liberadasAlMotor: fuentesOferta.liberadasAlMotor'), 'la oferta WebRTC pasa las liberadas');
+  assert.ok(ocurrencias >= 3, `se esperaban ≥3 alimentaciones directas desde el ref y hay ${ocurrencias}`);
   assert.ok(appSource.includes('liberatedSlots={nativeReleasedCamsRef.current}'), 'App entrega el registro al modal de conexión');
   assert.ok(modalSource.includes('liberadasAlMotor: liberatedSlots'), 'el modal decide sus sugerencias con las liberadas');
+  assert.ok(appSource.includes('elegirRanuraReadquisicion({'), 'la vuelta del motor reubica si su ranura se ocupo durante el prestamo');
 });
 
 test('v3.3.4: cableado — cada decisión de colocación queda en el instrumento [ranura]', () => {
@@ -268,7 +272,7 @@ test('v3.3.4: cableado — cada decisión de colocación queda en el instrumento
 
 test('v3.3.4: cableado — la readquisición registra la cámara COMPLETA y la desconexión manual retira el préstamo', () => {
   assert.ok(appSource.includes('const metaVuelta = {'), 'el respaldo construye la meta completa al volver');
-  assert.ok(appSource.includes('setCameraMeta((prev) => ({ ...prev, [escritura]: metaVuelta }))'), 'el respaldo escribe stream Y meta (antes: solo el stream)');
+  assert.ok(appSource.includes('cameraRegistry.place({ stream, meta: metaVuelta, requestedSlot: escritura })'), 'el respaldo coloca stream Y meta en el registro unico (antes: solo el stream)');
   assert.ok(appSource.includes('elegirRanuraReadquisicion({'), 'el destino de la vuelta se decide con el predicado único');
   const iDisconnect = appSource.indexOf('const handleDisconnectSlot');
   const bloqueDisconnect = appSource.slice(iDisconnect, iDisconnect + 6000);

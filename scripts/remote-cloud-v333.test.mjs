@@ -160,20 +160,19 @@ const iSetup = appSource.indexOf("cloudTransport.on('streamConnected'");
 const iSetupFin = appSource.indexOf("cloudTransport.on('streamDisconnected'", iSetup);
 const setupBody = appSource.slice(iSetup, iSetupFin);
 
-test('v3.3.3-A (cableado): el handler cloud decide con decidirColocacionRemotaCloud en CADA emisión', () => {
+test('v3.3.3-A (cableado): el handler cloud coloca por el registro unico en CADA emisión', () => {
   assert.ok(iSetup >= 0 && iSetupFin > iSetup, 'se localizó el handler streamConnected del transporte cloud');
-  assert.ok(setupBody.includes('decidirColocacionRemotaCloud('), 'la colocación pasa por la función única con reutilización');
-  assert.ok(setupBody.includes('colocacionCloudRef.current[slotIdx]'), 'la colocación se lee/registra por sala: es la memoria de la reutilización');
+  // Reconstruccion 2026-12-09: decidirColocacionRemotaCloud dejo de ser
+  // el camino; TODA emision pasa por cameraRegistry.place, que aplica
+  // las reglas (propia / pedida / primera libre / rechazo).
+  assert.ok(setupBody.includes('cameraRegistry.place({ stream, meta: metaCloud, requestedSlot: slotIdx })'), 'la colocación pasa por el registro unico');
+  assert.ok(setupBody.includes('colocacionCloudRef.current[slotIdx]'), 'la colocación se registra por sala para la desconexión');
 });
 
 test('v3.3.3-A (cableado): en una re-emisión el handler no detiene pistas de otra fuente ni reubica la colocación', () => {
-  assert.ok(setupBody.includes('if (decision.reemision)'), 'la re-emisión tiene su rama propia y temprana');
-  const iReemision = setupBody.indexOf('if (decision.reemision)');
-  const iResto = setupBody.indexOf('const decisionDespues', iReemision);
-  const rama = setupBody.slice(iReemision, iResto > iReemision ? iResto : iReemision + 1800);
-  assert.ok(!rama.includes('.stop()'), 'la rama de re-emisión no detiene tracks de nadie');
-  assert.ok(!rama.includes('findAvailableRemoteCameraSlot'), 'la rama de re-emisión NO reevalúa ocupación');
-  assert.ok(rama.includes('setSlotStreams'), 'la re-emisión sí actualiza el stream en su ranura ya colocada');
+  assert.ok(!setupBody.includes('.stop()'), 'el handler cloud no detiene tracks de nadie');
+  assert.ok(!setupBody.includes('findAvailableRemoteCameraSlot'), 'el handler cloud ya no reevalúa ocupación contra fotos de mapas');
+  assert.ok(setupBody.includes('esReemision'), 'la re-emisión se reconoce y se declara en el instrumento');
 });
 
 test('v3.3.3-A (cableado): la rama placedSlot===0 ya no detiene los tracks locales en emisiones de conexión', () => {
@@ -184,9 +183,9 @@ test('v3.3.3-A (cableado): la rama placedSlot===0 ya no detiene los tracks local
 });
 
 test('v3.3.3-A (cableado): el rechazo sin ranuras libres se declara en la interfaz y no escribe ninguna ranura', () => {
-  assert.ok(setupBody.includes("decision.accion === 'rechazar'"), 'el handler contempla el rechazo de la guarda');
-  const iRechazo = setupBody.indexOf("decision.accion === 'rechazar'");
-  const iColocar = setupBody.indexOf('setSlotStreams', iRechazo);
+  assert.ok(setupBody.includes('if (!resCloud.ok)'), 'el handler contempla el rechazo del registro');
+  const iRechazo = setupBody.indexOf('if (!resCloud.ok)');
+  const iColocar = setupBody.indexOf('const placedSlot = resCloud.slot;', iRechazo);
   const ramaRechazo = setupBody.slice(iRechazo, iColocar);
   assert.ok(ramaRechazo.includes('setMobileStatus'), 'el rechazo se declara visible al usuario');
   assert.ok(ramaRechazo.includes('return;'), 'el rechazo corta el handler: no hay escritura posterior');

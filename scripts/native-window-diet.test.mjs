@@ -208,8 +208,10 @@ test('v3.3.0 D2: la liberación solo toca ranuras locales (nunca remotas)', () =
 
 test('v3.3.0 D2: la liberación detiene TODOS los tracks y retira el stream del mapa de la ventana', () => {
   assert.ok(liberacion.includes('stream.getTracks().forEach'), 'detiene todos los tracks del stream liberado');
-  assert.ok(liberacion.includes('delete sinLiberada[slotIdx]'), 'el stream sale de slotStreamsRef');
-  assert.ok(liberacion.includes('delete next[slotIdx]'), 'el stream sale del estado slotStreams');
+  // Reconstruccion 2026-12-09: el mapa de la ventana es el registro
+  // unico; la liberacion es su release forzada (el espejo se actualiza
+  // solo, sin deletes manuales en refs ni en estado).
+  assert.ok(liberacion.includes('cameraRegistry.release(slotIdx, { force: true })'), 'el stream sale del registro unico');
 });
 
 test('v3.4.0 D2: la liberación YA NO captura foto — fuera drawImage/toDataURL y el <video> desechable del camino', () => {

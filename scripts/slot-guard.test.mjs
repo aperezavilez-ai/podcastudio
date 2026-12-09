@@ -20,7 +20,7 @@ import { chooseReconnectCameraSlot } from '../src/utils/remoteCameraSlots.mjs';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 const appSource = read('src/App.jsx');
-const hubSource = read('src/engines/CameraHub.js');
+const hubExiste = fs.existsSync(path.join(repoRoot, 'src/engines/CameraHub.js'));
 
 function fakeStream(live = true, id = null) {
   return {
@@ -51,10 +51,13 @@ test('compuerta: la misma fuente sí se re-escribe (su reconexión)', () => {
   assert.match(err.message, /CAM 2/);
 });
 
-test('cableado: el Hub ya no desconecta al ocupante y todos los motores consultan la compuerta', () => {
-  assert.ok(!hubSource.includes('desconectarla primero de forma limpia'), 'el Hub conserva la expulsión «limpia»');
-  assert.ok(hubSource.includes('decisionCompuertaMotor'), 'el Hub no consulta la compuerta');
-  assert.ok(hubSource.includes('reindexAfterRemoval'), 'el Hub no sabe re-numerar');
+test('cableado: el Hub ya no existe y los motores conservan su compuerta de adquisición', () => {
+  // Reconstruccion 2026-12-09: el CameraHub (registro paralelo) fue
+  // ELIMINADO; la autoridad de colocacion es cameraRegistry. Los motores
+  // conservan su compuerta interna de adquisicion como segunda barrera.
+  assert.equal(hubExiste, false, 'CameraHub.js debe estar eliminado');
+  assert.ok(!appSource.includes('cameraHub'), 'App.jsx aun referencia el Hub');
+  assert.ok(appSource.includes('cameraRegistry.place'), 'App.jsx no coloca por el registro unico');
   for (const rel of ['src/engines/EngineNetworkIP.js', 'src/engines/EngineWebRTC.js', 'src/engines/EngineUSB.js']) {
     assert.ok(read(rel).includes('decisionCompuertaMotor'), `${rel} no consulta la compuerta`);
   }
@@ -69,13 +72,13 @@ test('cableado: WiFi y pantalla ya no detienen los tracks de la ocupante', () =>
   }
 });
 
-test('cableado: removeCam re-indexa los refs y el Hub; reconexión sin libre no cae en la activa', () => {
+test('cableado: removeCam compacta el registro y re-indexa los libros ajenos; reconexión sin libre no cae en la activa', () => {
   const i = appSource.indexOf('const removeCam');
   const seg = appSource.slice(i, i + 5200);
-  for (const ref of ['slotStreamsRef', 'cameraMetaRef', 'assignedSlotsRef', 'nativeReleasedCamsRef', 'colocacionCloudRef']) {
+  assert.ok(seg.includes('cameraRegistry.compactFrom(removeIdx)'), 'removeCam no compacta el registro unico');
+  for (const ref of ['nativeReleasedCamsRef', 'colocacionCloudRef']) {
     assert.ok(seg.includes(`${ref}.current =`), `removeCam no re-indexa ${ref}`);
   }
-  assert.ok(seg.includes('cameraHub.reindexAfterRemoval'), 'removeCam no re-indexa el Hub');
   const j = appSource.indexOf('const handleReconnectSavedCamera');
   const segR = appSource.slice(j, j + 2400);
   assert.ok(!segR.includes('chosen !== null ? chosen : (activeCam - 1)'), 'la reconexión conserva el respaldo a la ranura activa');
