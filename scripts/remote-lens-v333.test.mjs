@@ -99,16 +99,14 @@ test('v3.3.3-B (cableado): la lente servida se publica en la presencia y el estu
   assert.ok(appSource.includes('lente no estándar'), 'si entró una lente no estándar, el estudio lo declara en la etiqueta de la cámara');
 });
 
-test('v3.3.3-B (cableado): la presentación del mosaico no deforma la remota — objectFit contain solo para fuentes remotas', () => {
-  // VideoTile (la superficie compartida de los mosaicos) acepta
-  // objectFit con 'cover' por defecto — las locales no cambian — y el
-  // render del mosaico pasa 'contain' cuando la fuente de la ranura es
-  // remota (meta remote/mobile o el stream de un celular), para
-  // mostrar el fotograma completo sin el recorte que «acerca» la toma
-  // (diagnóstico 2026-11-12). El mosaico no alimenta la composición,
-  // así que el ajuste no entra a la grabación.
+test('v3.3.3-B (cableado): la presentación del mosaico — marco fijo cover para TODAS las fuentes', () => {
+  // REGLA NUEVA (Luis, 2026-12-09): la remota ya no va en 'contain'.
+  // Con contain la baldosa cambiaba de formato (16:9 <-> 9:16) cada vez
+  // que el celular giraba, y el programa (PGM) siempre compuso las
+  // remotas con recorte cover — baldosa y programa no coincidian. Ahora
+  // el mosaico pasa 'cover' siempre: el marco es fijo, como en el PGM.
+  // (La regla v3.3.3 de contain-para-remotas quedo supersedida.)
   assert.ok(appSource.includes("objectFit = 'cover'"), 'el defecto de presentación sigue siendo cover');
-  assert.ok(appSource.includes("objectFit === 'contain' ? 'object-contain' : 'object-cover'"), 'el tile aplica contain solo cuando se le pide');
-  assert.ok(appSource.includes("? 'contain' : 'cover'"), 'el mosaico elige contain para remotas y cover para locales');
-  assert.ok(appSource.includes("cameraMeta[camId - 1]?.type === 'remote'"), 'la decisión de contain se toma por el tipo de fuente de la ranura');
+  assert.ok(appSource.includes("objectFit === 'contain' ? 'object-contain' : 'object-cover'"), 'el tile aplica el ajuste que se le pide');
+  assert.ok(!appSource.includes("? 'contain' : 'cover'"), 'el mosaico ya no elige contain para remotas');
 });

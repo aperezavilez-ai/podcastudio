@@ -4479,7 +4479,7 @@ function PodcastStudioApp() {
           setRemoteCams(prev => {
             const filtered = prev.filter(s2 => s2.id !== id);
             const etiquetaFinal = cameraRegistry.get(targetSlot)?.meta?.label || etiquetaBase;
-            return [...filtered, { id, stream: stableStream, name: etiquetaFinal, lensLabel: lensLabel || undefined }];
+            return [...filtered, { id, stream: stableStream, slot: targetSlot, name: etiquetaFinal, lensLabel: lensLabel || undefined }];
           });
         };
 
@@ -7132,7 +7132,7 @@ function PodcastStudioApp() {
                         mosaico NO alimenta la composición (eso va por el
                         feed de programa / el motor nativo), así que su
                         ajuste de presentación no entra a la grabación. */
-                     <VideoTile camId={camId} registerWithEngine frozen={!!frozenCams[camId]} onStall={(info) => ventanaDiagSend('baldosa', `camara=CAM ${camId} ${info} decision=reenganchar-elemento`)} stream={camStream} isLocal={camId === 1} muted={camSpeakerMuted[camId] !== false} objectFit={(cameraMeta[camId - 1]?.type === 'remote' || cameraMeta[camId - 1]?.type === 'mobile' || remoteCams.some(r => r.stream === camStream)) ? 'contain' : 'cover'} className="w-full h-full opacity-90 group-hover:opacity-100 transition-opacity" style={style} chromaKey={chromaKeyActive} bgImage={virtualBg} />
+                     <VideoTile camId={camId} registerWithEngine frozen={!!frozenCams[camId]} onStall={(info) => ventanaDiagSend('baldosa', `camara=CAM ${camId} ${info} decision=reenganchar-elemento`)} stream={camStream} isLocal={camId === 1} muted={camSpeakerMuted[camId] !== false} objectFit={'cover' /* Marco fijo como en el programa: la composicion del PGM ya recorta (cover) las remotas; con 'contain' la baldosa cambiaba de formato (16:9 <-> 9:16) cada vez que el celular giraba. Con cover el marco nunca cambia. */} className="w-full h-full opacity-90 group-hover:opacity-100 transition-opacity" style={style} chromaKey={chromaKeyActive} bgImage={virtualBg} />
                    ) : camThumbnails[camId] ? (
                      <img src={camThumbnails[camId]} className="w-full h-full object-cover" alt={`CAM ${camId}`} />
                    ) : (!isElectronMaster && isActive) ? (

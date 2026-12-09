@@ -659,15 +659,14 @@ function syncVideoStreams() {
       }
     });
   }
-  // Procesar remoteCams que puedan tener streams adicionales
-  if (Array.isArray(currentState.remoteCams)) {
-    currentState.remoteCams.forEach((rc) => {
-      if (rc.stream && rc.stream.getVideoTracks && rc.stream.getVideoTracks().length > 0) {
-        const slotId = rc.slot ? rc.slot + 1 : 2;
-        getOrCreateVideo(slotId, rc.stream);
-      }
-    });
-  }
+  // RECONSTRUCCION (2026-12-09, raiz del "secuestro" de CAM 2): el motor
+  // NO toma video de la lista remoteCams. Esa lista es de UI; sus entradas
+  // pueden venir sin ranura (el camino LAN/WebRTC no la escribia) y el
+  // viejo bucle la alimentaba con "rc.slot ? rc.slot + 1 : 2" — es decir,
+  // TODO stream remoto sin ranura caia en CAM 2 y pisaba el elemento de
+  // su baldosa en cada sincronizacion (de ahi el titileo: el elemento
+  // alternaba entre la EasyCamera y el celular). El video del motor sale
+  // SOLO del registro unico, via getCamStream/camStreamsMap (arriba).
   // Sin ningún stream vivo (y sin grabar/transmitir) no hay nada que
   // componer: aquí queda conectado el apagado por contador de consumidores.
   // Al conectar una cámara, updateBroadcastState()->ensureMasterCanvas()
@@ -1925,7 +1924,16 @@ function setupAudioMixing(localStream, remoteCams, camStreamsMap = {}, camMutedM
     if (Array.isArray(remoteCams)) {
       remoteCams.forEach((rc) => {
         if (!rc.stream || processedStreams.has(rc.stream)) return;
-        const rcCamId = rc.slot ? rc.slot + 1 : 2;
+        // La camara de una remota es la que el REGISTRO le dio: se busca
+        // su stream en el mapa del registro (camStreamsMap). Si no esta
+        // colocada, su audio no se atribuye a ninguna camara — el viejo
+        // "rc.slot ? rc.slot + 1 : 2" lo cargaba a CAM 2 sin ser suya.
+        let rcCamId = null;
+        for (const [idStr, s] of Object.entries(camStreamsMap || {})) {
+          if (s && s === rc.stream) { rcCamId = Number(idStr); break; }
+        }
+        if (rcCamId === null && rc.slot !== null && rc.slot !== undefined) rcCamId = rc.slot + 1;
+        if (rcCamId === null) return;
         const isMuted = isSlotMuted(rcCamId);
         const isRcMaster = routingMode === 'fixed_master' ? (rcCamId === lockedCam) : (rcCamId === activePgm);
         if (rc.stream && rc.stream.getAudioTracks().length > 0) {
