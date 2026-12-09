@@ -434,6 +434,33 @@ export default function CameraConnectModal({
   const isMaster = targetSlot === masterCameraSlot;
   const currentMeta = cameraMeta[targetSlot];
 
+  // Orden de Luis (2026-12-09): si el celular cae en OTRO canal mientras
+  // este recuadro espera en el suyo (la ranura pedida estaba ocupada y
+  // el registro lo reubico), el recuadro lo dice en VERDE con el canal
+  // real — antes el usuario no tenia forma de saber que ya conecto.
+  const remotasAlAbrirRef = useRef(null);
+  useEffect(() => {
+    if (open) {
+      const actuales = new Set();
+      Object.keys(cameraMeta || {}).forEach((k) => {
+        const m = cameraMeta[k];
+        if (m && (m.type === 'remote' || m.type === 'mobile') && streams[k]) actuales.add(Number(k));
+      });
+      remotasAlAbrirRef.current = actuales;
+    } else {
+      remotasAlAbrirRef.current = null;
+    }
+  }, [open ]);
+  const remotaNuevaEnOtroCanal = (() => {
+    if (!open || !remotasAlAbrirRef.current) return null;
+    for (const k of Object.keys(cameraMeta || {})) {
+      const idx = Number(k);
+      const m = cameraMeta[k];
+      if (idx !== targetSlot && m && (m.type === 'remote' || m.type === 'mobile') && streams[k] && !remotasAlAbrirRef.current.has(idx)) return idx;
+    }
+    return null;
+  })();
+
   // Cargar URL local de cámara para Wi-Fi directo sin internet
   useEffect(() => {
     if (typeof window !== 'undefined' && window.api?.getGuestRoomUrl) {
@@ -1876,6 +1903,64 @@ Instrucciones:
                               Transmisión fluida y audio sincronizados en tiempo real ({currentMeta?.label || `Cámara ${targetSlot + 1}`}).
                             </div>
                           </div>
+                        </div>
+                      );
+                    }
+
+                    if (remotaNuevaEnOtroCanal != null) {
+                      return (
+                        <div
+                          style={{
+                            marginBottom: 16,
+                            padding: '12px 14px',
+                            borderRadius: 12,
+                            background: 'rgba(34, 197, 94, 0.12)',
+                            border: '1px solid rgba(34, 197, 94, 0.45)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 12,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 10,
+                              background: '#16a34a',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                              boxShadow: '0 0 12px rgba(34,197,94,0.4)',
+                            }}
+                          >
+                            <Check size={18} className="text-white" />
+                          </div>
+                          <div style={{ flex: 1, textAlign: 'left' }}>
+                            <div style={{ fontSize: 13, fontWeight: 800, color: '#4ade80' }}>
+                              CÁMARA REMOTA CONECTADA EN CAM {remotaNuevaEnOtroCanal + 1}
+                            </div>
+                            <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2, lineHeight: 1.35 }}>
+                              Este canal estaba ocupado y el celular se conectó en el primer canal libre. Ya está en los slots: puedes cerrar este recuadro.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTargetSlot(remotaNuevaEnOtroCanal)}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: 8,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              background: '#16a34a',
+                              color: '#fff',
+                              border: 'none',
+                              flexShrink: 0,
+                            }}
+                          >
+                            Verla aquí
+                          </button>
                         </div>
                       );
                     }

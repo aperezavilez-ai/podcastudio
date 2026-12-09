@@ -133,7 +133,8 @@ const VideoTile = React.forwardRef(({
   camId = null,
   registerWithEngine = false,
   frozen = false,
-  objectFit = 'cover'
+  objectFit = 'cover',
+  onStall = null
 }, ref) => {
   const internalRef = useRef(null);
   const videoRef = ref || internalRef;
@@ -195,8 +196,58 @@ const VideoTile = React.forwardRef(({
       }
     }, 500);
 
+    // GUARDA DE PRESENTACION (2026-12-09): en vivo, la baldosa de CAM 2
+    // quedo NEGRA con su stream VIVO (al hacer clic, el monitor grande
+    // mostraba la camara perfecta): el elemento <video> de la baldosa
+    // dejo de PRESENTAR fotogramas sin que el stream muriera. Esta
+    // guarda vigila los fotogramas presentados del elemento (rVFC o
+    // currentTime); si el stream tiene pistas de video vivas y NO
+    // silenciadas y el elemento no presenta nada por mas de 2.5 s, lo
+    // re-engancha (srcObject=null -> el mismo stream -> play) y lo
+    // declara por el callback de diagnostico con el estado exacto del
+    // elemento, para que una recurrencia deje evidencia y no una
+    // baldosa negra muda.
+    let lastPresentedAt = Date.now();
+    let lastCurrentTime = -1;
+    let rvfcHandle = null;
+    const noteFrame = () => { lastPresentedAt = Date.now(); };
+    const armRvfc = () => {
+      if (typeof v.requestVideoFrameCallback === 'function') {
+        rvfcHandle = v.requestVideoFrameCallback(() => { noteFrame(); armRvfc(); });
+      }
+    };
+    armRvfc();
+    let lastReattachAt = 0;
+    const stallTimer = setInterval(() => {
+      if (!v.srcObject || v.srcObject !== stream) return;
+      const vTracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
+      if (vTracks.length === 0) return;
+      if (!vTracks.some(t => t.readyState === 'live')) return;
+      if (vTracks.every(t => t.muted)) return; // la fuente no entrega: no es el elemento
+      if (v.currentTime !== lastCurrentTime) { lastCurrentTime = v.currentTime; lastPresentedAt = Date.now(); }
+      const stalledFor = Date.now() - lastPresentedAt;
+      if (stalledFor < 2500) return;
+      if (Date.now() - lastReattachAt < 5000) return;
+      lastReattachAt = Date.now();
+      try {
+        if (typeof onStall === 'function') {
+          onStall(`camId=${camId} pausado=${v.paused} readyState=${v.readyState} currentTime=${v.currentTime.toFixed(2)} sinFotogramasMs=${stalledFor} pistas=${vTracks.map(t => `${t.readyState}${t.muted ? '/muted' : ''}`).join(',')}`);
+        }
+      } catch (e) {}
+      try {
+        v.srcObject = null;
+        v.srcObject = stream;
+        v.play().catch(() => {});
+      } catch (e) {}
+      lastPresentedAt = Date.now();
+    }, 1000);
+
     return () => {
       clearInterval(pollTimer);
+      clearInterval(stallTimer);
+      if (rvfcHandle != null && typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(rvfcHandle); } catch (e) {}
+      }
       keepAliveCleanup();
       v.removeEventListener('loadedmetadata', attemptPlay);
       v.removeEventListener('loadeddata', attemptPlay);
@@ -4232,6 +4283,11 @@ function PodcastStudioApp() {
             }
             const placedSlot = resCloud.slot;
             colocacionCloudRef.current[slotIdx] = placedSlot;
+            if (!esReemision) {
+              // Orden de Luis (2026-12-09): al conectar una camara remota
+              // debe salir un mensaje VERDE inconfundible de conectada.
+              showToast(`Cámara remota conectada en CAM ${placedSlot + 1}`, 'success', 5000);
+            }
             ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} decision=${esReemision ? 'actualizar (re-emisión, colocación viva)' : 'colocar'} destino=CAM ${placedSlot + 1}${reubicada ? ' reubicada=true' : ''}`);
             setRemoteCams(prev => [
               ...prev.filter(r => r.id !== `cloud_${placedSlot}`),
@@ -4404,6 +4460,9 @@ function PodcastStudioApp() {
             return;
           }
           const targetSlot = resLan.slot;
+          if (duenoPrevio == null) {
+            showToast(`Cámara remota conectada en CAM ${targetSlot + 1}`, 'success', 5000);
+          }
           if (!nombreBase) {
             const etiquetaFinal = lensLabel
               ? (esEtiquetaLenteNoEstandar(lensLabel)
@@ -7073,7 +7132,7 @@ function PodcastStudioApp() {
                         mosaico NO alimenta la composición (eso va por el
                         feed de programa / el motor nativo), así que su
                         ajuste de presentación no entra a la grabación. */
-                     <VideoTile camId={camId} registerWithEngine frozen={!!frozenCams[camId]} stream={camStream} isLocal={camId === 1} muted={camSpeakerMuted[camId] !== false} objectFit={(cameraMeta[camId - 1]?.type === 'remote' || cameraMeta[camId - 1]?.type === 'mobile' || remoteCams.some(r => r.stream === camStream)) ? 'contain' : 'cover'} className="w-full h-full opacity-90 group-hover:opacity-100 transition-opacity" style={style} chromaKey={chromaKeyActive} bgImage={virtualBg} />
+                     <VideoTile camId={camId} registerWithEngine frozen={!!frozenCams[camId]} onStall={(info) => ventanaDiagSend('baldosa', `camara=CAM ${camId} ${info} decision=reenganchar-elemento`)} stream={camStream} isLocal={camId === 1} muted={camSpeakerMuted[camId] !== false} objectFit={(cameraMeta[camId - 1]?.type === 'remote' || cameraMeta[camId - 1]?.type === 'mobile' || remoteCams.some(r => r.stream === camStream)) ? 'contain' : 'cover'} className="w-full h-full opacity-90 group-hover:opacity-100 transition-opacity" style={style} chromaKey={chromaKeyActive} bgImage={virtualBg} />
                    ) : camThumbnails[camId] ? (
                      <img src={camThumbnails[camId]} className="w-full h-full object-cover" alt={`CAM ${camId}`} />
                    ) : (!isElectronMaster && isActive) ? (
