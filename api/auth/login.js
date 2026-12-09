@@ -1,4 +1,5 @@
 import { serverSignIn } from '../../lib/supabase/serverLogin.js'
+import { classifyLoginError } from '../../lib/supabase/loginError.js'
 import { applyRateLimit } from '../../lib/security/rateLimit.js'
 
 export default async function handler(req, res) {
@@ -28,11 +29,7 @@ export default async function handler(req, res) {
       user: data.user,
     })
   } catch (e) {
-    const msg = (e?.message || '').toLowerCase()
-    if (msg.includes('invalid login') || msg.includes('invalid_credentials')) {
-      res.status(401).json({ error: 'Correo o contraseña incorrectos.' })
-      return
-    }
-    res.status(500).json({ error: e?.message || 'Error al iniciar sesión' })
+    const { status, error } = classifyLoginError(e)
+    res.status(status).json({ error })
   }
 }
