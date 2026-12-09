@@ -403,7 +403,15 @@ export default function CameraConnectModal({
   // seleccionar automáticamente la siguiente ranura libre (ej. si CAM 1 y CAM 2 están ocupadas, asignar CAM 3)
   useEffect(() => {
     if (open && activeTab === 'remote') {
-      const isOccupied = Boolean(streams[targetSlot]) || Boolean(cameraMeta[targetSlot]?.deviceId || cameraMeta[targetSlot]?.url) || Boolean(liberatedSlots?.[targetSlot]);
+      // Excepcion (2026-12-09): si la ranura seleccionada la ocupa una
+      // REMOTA conectada, NO se auto-avanza — el recuadro tiene vista de
+      // conectada para ella (preview en vivo). Sin esta excepcion, el
+      // boton "Verla aqui" de la caja verde fijaba el canal de la remota
+      // y este efecto lo regresaba al siguiente libre en el mismo ciclo:
+      // la vista solo parpadeaba y nunca abria.
+      const metaOcupante = cameraMeta[targetSlot];
+      const esRemotaConectada = Boolean(streams[targetSlot]) && (metaOcupante?.type === 'remote' || metaOcupante?.type === 'mobile');
+      const isOccupied = !esRemotaConectada && (Boolean(streams[targetSlot]) || Boolean(cameraMeta[targetSlot]?.deviceId || cameraMeta[targetSlot]?.url) || Boolean(liberatedSlots?.[targetSlot]));
       if (isOccupied) {
         const nextFree = getNextAvailableSlot(targetSlot);
         if (nextFree != null && nextFree !== targetSlot) {
