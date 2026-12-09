@@ -6706,26 +6706,13 @@ function PodcastStudioApp() {
                </div>
              )}
 
-             {/* BOTÓN DE TRANSMISIÓN EN VIVO A LA DERECHA */}
-             {isStreaming ? (
-               <button
-                 onClick={handleStream}
-                 className="px-3.5 py-1.5 rounded font-bold text-xs flex items-center gap-2 cursor-pointer bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-900/50 animate-pulse border border-red-500 transition-all"
-                 title="Clic para Detener transmisión en vivo de inmediato"
-               >
-                 <Square size={13} className="fill-white" />
-                 <span>DETENER EN VIVO</span>
-               </button>
-             ) : (
-               <button
-                 onClick={() => setShowStreamModal(true)}
-                 className="px-4 py-1.5 rounded font-bold text-xs flex items-center gap-2 cursor-pointer bg-red-700 hover:bg-red-600 text-white shadow-md transition-all"
-                 title="Configurar y comenzar transmisión en vivo a Facebook, YouTube, TikTok"
-               >
-                 <Wifi size={14} />
-                 <span>TRANSMITIR EN VIVO</span>
-               </button>
-             )}
+             {/* SIN BOTON DE TRANSMISION EN LA BARRA (orden de Luis,
+                 2026-12-09): al grabar, la pastilla REC MASTER empujaba
+                 el boton rojo de TRANSMITIR fuera del borde y parecia un
+                 control de grabacion. Transmitir y detener viven SOLO en
+                 la seccion "Transmision y Redes" del panel (su boton
+                 "Configurar Transmision" abre el mismo modal). Aqui
+                 queda unicamente el indicador AL AIRE (informativo). */}
              {!isRightPanelOpen && (
                <button 
                  type="button"
@@ -8822,7 +8809,7 @@ function PodcastStudioApp() {
                          <button type="button" disabled={['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(nePhase)} onClick={() => handleNativeEngineStart('preview')} className="w-full py-2 bg-cyan-800 hover:bg-cyan-700 disabled:opacity-50 rounded font-bold text-xs text-white cursor-pointer">Vista previa</button>
                          <button type="button" disabled={['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(nePhase)} onClick={() => handleNativeEngineStart('record')} className="w-full py-2 bg-cyan-800 hover:bg-cyan-700 disabled:opacity-50 rounded font-bold text-xs text-white cursor-pointer">Grabar</button>
                          <button type="button" disabled={['encendiendo', 'vista-previa', 'grabando', 'grabando-transmitiendo', 'transmitiendo', 'validando'].includes(nePhase)} onClick={() => handleNativeEngineStart('recordStream')} className="w-full py-2 bg-cyan-800 hover:bg-cyan-700 disabled:opacity-50 rounded font-bold text-xs text-white cursor-pointer">Grabar + Transmitir (prueba local)</button>
-                         <p className="text-[10px] leading-snug text-amber-300/90">Este botón sigue siendo la transmisión LOCAL de prueba (rtmp://127.0.0.1:1935/live/prueba). Los destinos REALES salen del botón TRANSMITIR EN VIVO, que desde el Hito 3 también gobierna este motor.</p>
+                         <p className="text-[10px] leading-snug text-amber-300/90">Este botón sigue siendo la transmisión LOCAL de prueba (rtmp://127.0.0.1:1935/live/prueba). Los destinos REALES salen del botón «Configurar Transmisión» de esta sección, que desde el Hito 3 también gobierna este motor.</p>
                          <button type="button" disabled={['apagado', 'validando'].includes(nePhase)} onClick={handleNativeEngineStop} className="w-full py-2 bg-red-800 hover:bg-red-700 disabled:opacity-50 rounded font-bold text-xs text-white cursor-pointer">Detener</button>
                        </div>
                        {nePhase === 'grabando-transmitiendo' && nativeEngineState?.streamFile && (
