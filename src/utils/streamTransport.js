@@ -8,7 +8,7 @@
 
 import { supabase } from '../lib/supabase.js'
 import { getConfiguredWebRtcConfig } from './rtcConfig.js'
-import { evaluarOfertaDeSala } from './remoteCameraSlots.mjs'
+import { evaluarOfertaDeSala, firmaDePistasRemotas } from './remoteCameraSlots.mjs'
 
 export class BaseStreamTransport {
   constructor(options = {}) {
@@ -164,6 +164,7 @@ export class P2PStreamTransport extends BaseStreamTransport {
           const newPc = new RTCPeerConnection(rtcConfig)
           this.peerConnections.set(slotIndex, newPc)
           const trackMap = new Map()
+          let lastEmittedTrackSig = ''
           this.activeTracks.set(slotIndex, trackMap)
 
           // MediaStream estable para evitar reinicios continuos de video en React/Electron
@@ -232,12 +233,20 @@ export class P2PStreamTransport extends BaseStreamTransport {
               }
             })
 
-            // Emitir MediaStream fresco con las pistas vivas para que React y video elements inicialicen el decodificador de GPU al instante
-            const activeStream = new MediaStream(liveTracks)
-            this.compoundStreams.set(slotIndex, activeStream)
-
+            // Solo se emite streamConnected cuando el conjunto de
+            // pistas CAMBIA de verdad. Antes cada ontrack / onunmute /
+            // cambio de estado emitía un MediaStream FRESCO con las
+            // mismas pistas y el estudio reemplazaba el stream de la
+            // ranura en cada anuncio: la imagen TITILABA (sesión en
+            // vivo 2026-12-08, ráfagas de «actualizar» en la bitácora).
+            // El stream estable de la conexión ya lleva las pistas
+            // vivas (se sincronizó arriba); es el que se entrega.
+            const sig = firmaDePistasRemotas(stableStream)
             this.emit('statusChanged', slotIndex, 'connected')
-            this.emit('streamConnected', slotIndex, activeStream, callerLabel)
+            if (sig && sig === lastEmittedTrackSig) return
+            lastEmittedTrackSig = sig
+            this.compoundStreams.set(slotIndex, stableStream)
+            this.emit('streamConnected', slotIndex, stableStream, callerLabel)
           }
 
           newPc.ontrack = (trackEvent) => {

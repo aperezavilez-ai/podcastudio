@@ -309,6 +309,24 @@ export function chooseReconnectCameraSlot({
 // apagado). El llamador decide con un mapa «liberadasAlMotor» del
 // que ya retiró el registro de ESTA cámara (su propia liberación no
 // la bloquea a ella misma; las de las demás sí).
+// Firma de las pistas de un stream remoto: los ids de sus pistas,
+// ordenados. El transporte cloud re-anuncia la conexión en cada
+// ontrack / onunmute / cambio de estado, y cada anuncio construía un
+// MediaStream NUEVO con las MISMAS pistas: el estudio reemplazaba el
+// stream de la ranura en cada anuncio y la imagen TITILABA (sesión en
+// vivo 2026-12-08: ráfagas de «actualizar» en la bitácora, varias por
+// segundo). Con la firma, el transporte solo emite cuando el conjunto
+// de pistas CAMBIA de verdad (conexión nueva, pista reemplazada); el
+// resto de anuncios se descartan en origen.
+export function firmaDePistasRemotas(stream) {
+  const tracks = (stream && typeof stream.getTracks === 'function' ? stream.getTracks() : []) || [];
+  if (!tracks.length) return '';
+  return tracks
+    .map((t) => (t && t.id) || `${(t && t.kind) || 'track'}:${(t && t.label) || ''}`)
+    .sort()
+    .join('|');
+}
+
 export function elegirRanuraReadquisicion({
   ranuraOriginal = null,
   slotsCount = MAX_REMOTE_CAMERA_SLOTS,

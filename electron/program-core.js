@@ -588,7 +588,7 @@ function createProgramCore(deps) {
       if (entry.intentionalStop) continue;
       if (!(entry.proc && entry.connected)) scheduleDestinationReconnect(entry, true);
     }
-    if (destinations.size > 0) ensureEncoder();
+    if (destinations.size > 0 || hadRecording) ensureEncoder();
   }
 
   function stopEncoder() {
@@ -1370,6 +1370,29 @@ function createProgramCore(deps) {
   function writeWebm(buf) {
     if (!buf || buf.length === 0) return;
     let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    if (isEbml && encoderProc && !encoderProc._needsWebmHeader) {
+      // GENERACIÓN NUEVA del flujo WebM (frontera = la cabecera EBML):
+      // el MediaRecorder del renderer reinicia en cada arranque de
+      // grabación/directo/autoprueba y su cabecera abre OTRA generación
+      // del contenedor, con marcas de tiempo desde cero. Empalmar los
+      // clusters de la generación nueva en el demuxer vivo lo corrompe
+      // («EBML header parsing failed», sesión en vivo 2026-12-08) y el
+      // archivo maestro queda en 0 bytes: sin keyframes no hay rangos y
+      // la grabación se pierde entera al detener. La cabecera manda:
+      // se rota el grafo (codificador y archivo de sesión nuevos) y
+      // esta cabecera abre la generación. La grabación congela su rango
+      // en el archivo viejo y abre el siguiente en el nuevo
+      // (createSessionWriter la re-apunta); los destinos siguen la
+      // rotación con sus lectores.
+      log('Núcleo v3: cabecera EBML nueva con el codificador en marcha — rotación de generación del flujo WebM.');
+      if (recording && recording.openRange) {
+        freezeRecordingRange();
+        recording.pendingOpen = true;
+        recording.pendingMode = 'first';
+        recording.pendingForFile = null;
+      }
+      stopEncoder();
+    }
     if (isEbml) {
       webmHeaderBuffer = Buffer.from(buf);
     }
