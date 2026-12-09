@@ -1404,7 +1404,8 @@ function createProgramCore(deps) {
     let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     flowCensus.seen += 1;
     if (flowCensus.seen === 1) {
-      log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${isEbml ? 'si' : 'no'}.`);
+      const hex = Array.from(buf.subarray(0, 16)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+      log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${isEbml ? 'si' : 'no'}, hex=${hex}.`);
     }
     if (isEbml && encoderProc && !encoderProc._needsWebmHeader) {
       // GENERACIÓN NUEVA del flujo WebM (frontera = la cabecera EBML):
@@ -1465,7 +1466,8 @@ function createProgramCore(deps) {
             // Descartar fragmentos intermedios para no corromper la entrada de FFmpeg
             flowCensus.discarded += 1;
             if (flowCensus.discarded <= 3) {
-              log(`Núcleo v3: [flujo] fragmento descartado sin cabecera (#${flowCensus.discarded}, ${buf.length} bytes, ebml=no): el grabador aun no entrega su cabecera.`);
+              const hex = Array.from(buf.subarray(0, 16)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+              log(`Núcleo v3: [flujo] fragmento descartado sin cabecera (#${flowCensus.discarded}, ${buf.length} bytes, ebml=no, hex=${hex}): el grabador aun no entrega su cabecera.`);
             }
             return;
           }

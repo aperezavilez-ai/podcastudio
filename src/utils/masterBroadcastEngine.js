@@ -2250,9 +2250,10 @@ export function getInitHeader() {
 // contrato renderer->nucleo es WebM y cualquier desviacion (otro
 // contenedor, grabador inactivo, sin grabador) debe quedar escrita,
 // nunca silenciosa.
+let firstChunkHex = null;
 export function getMasterRecorderInfo() {
   if (!mediaRecorder) return 'sin grabador (modo de chunks externo o motor apagado)';
-  return `mime=${mediaRecorder.mimeType || '(sin mime declarado)'} estado=${mediaRecorder.state} cabeceraEBML=${cachedInitHeader ? 'si' : 'no'}`;
+  return `mime=${mediaRecorder.mimeType || '(sin mime declarado)'} estado=${mediaRecorder.state} cabeceraEBML=${cachedInitHeader ? 'si' : 'no'} primerosBytes=${firstChunkHex || '(ninguno aun)'}`;
 }
 
 // Cabecera SOLO si pertenece a la sesión de MediaRecorder que sigue activa.
@@ -2371,6 +2372,7 @@ export function startBroadcastEngine(initialState, onChunk, { chunkSource = 'med
 // volteo en vivo WebCodecs → WebM (switchEngineToWebmChunks).
 function createMasterMediaRecorder() {
   if (!masterStream) return null;
+  firstChunkHex = null;
   const hasAudioTrack = masterStream.getAudioTracks().length > 0;
   // CONTRATO renderer->nucleo (Electron): SOLO WebM. El nucleo consume
   // fragmentos WebM y su demuxer espera EBML; un MediaRecorder que
@@ -2434,6 +2436,10 @@ function createMasterMediaRecorder() {
       if (!e.data || e.data.size === 0) return;
       pendingMediaChunkDelivery = pendingMediaChunkDelivery.then(async () => {
         const buffer = await e.data.arrayBuffer();
+        if (!firstChunkHex) {
+          const u8h = new Uint8Array(buffer);
+          firstChunkHex = Array.from(u8h.slice(0, 16)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+        }
         if (!cachedInitHeader) {
           const u8 = new Uint8Array(buffer);
           if (u8.length >= 4 && u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) {

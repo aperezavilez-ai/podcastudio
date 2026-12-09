@@ -49,3 +49,11 @@ test('nucleo: el censo del flujo escribe el primer fragmento, los descartes y la
   assert.ok(src.includes('[flujo] cabecera EBML alimentada al codificador'));
   assert.ok(src.includes('flowCensus = { seen: 0, discarded: 0, headerFed: false }'), 'el censo renace con cada codificador');
 });
+
+test('censo con hex: los primeros bytes del flujo se escriben en ambos extremos de la costura', () => {
+  const core = read('electron/program-core.js');
+  assert.ok(core.includes('hex=${hex}'), 'el nucleo vuelca los primeros 16 bytes de lo que recibe');
+  const engine = read('src/utils/masterBroadcastEngine.js');
+  assert.ok(engine.includes('primerosBytes='), 'el motor declara los primeros bytes que entrega');
+  assert.ok(engine.includes('firstChunkHex = null'), 'el hex renace con cada grabador');
+});
