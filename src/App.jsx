@@ -4949,6 +4949,22 @@ function PodcastStudioApp() {
               if (stopRes.blackWarning) {
                 showToast('ADVERTENCIA: la grabación finalizada salió en negro (90% o más de fotogramas negros). Revísala antes de usarla; no es un éxito limpio.', 'warning', 9000);
               }
+              // Orden de Luis (2026-12-09): el video grabado cae DIRECTO
+              // en la carpeta de Descargas de Windows — el usuario no
+              // navega entre carpetas buscandolo. La copia del proyecto
+              // queda como maestro de trabajo (la ventana de exportacion
+              // sigue referenciandolo); Descargas es la entrega.
+              try {
+                const nombreMaster = String(stopRes.path).split(/[\\/]/).pop();
+                const dl = await window.api.saveToDownloads?.({ sourcePath: stopRes.path, filename: nombreMaster });
+                if (dl?.success) {
+                  showToast(`Grabación guardada en Descargas: ${String(dl.path).split(/[\\/]/).pop()}`, 'success', 6000);
+                } else {
+                  showToast('La grabación quedó en la carpeta del proyecto; no se pudo copiar a Descargas (' + (dl?.error || 'sin respuesta del proceso principal') + ').', 'warning', 8000);
+                }
+              } catch (dlErr) {
+                showToast('La grabación quedó en la carpeta del proyecto; falló la copia a Descargas.', 'warning', 8000);
+              }
             }
           } catch (e) {
             logger.warn('Error parando grabación FFmpeg:', e);
