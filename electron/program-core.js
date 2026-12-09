@@ -319,6 +319,32 @@ function createProgramCore(deps) {
   // cabecera quedan en el registro. Un flujo que muere de hambre se
   // diagnostica con estas lineas, nunca mas en silencio.
   let flowCensus = { seen: 0, discarded: 0, headerFed: false };
+  // Volcado de diagnostico: los primeros ~512 KB que el renderer
+  // entrega tras el arranque se guardan VERBATIM en logs/flujo-dump.bin
+  // para diseccionar el contenedor real fuera de la app (el censo probo
+  // que los fragmentos llegan pero ninguno abre con la magia EBML; el
+  // archivo dice que son, byte a byte, sin interpretar en caliente).
+  const flowDump = { chunks: [], bytes: 0, done: false };
+  function flowDumpPush(buf) {
+    if (flowDump.done) return;
+    flowDump.chunks.push(Buffer.from(buf));
+    flowDump.bytes += buf.length;
+    if (flowDump.bytes >= 512 * 1024 || flowDump.chunks.length >= 60) flowDumpFlush();
+  }
+  function flowDumpFlush() {
+    if (flowDump.done || flowDump.bytes === 0) return;
+    flowDump.done = true;
+    try {
+      const dir = path.join(path.dirname(sessionsDir), 'logs');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, 'flujo-dump.bin');
+      fs.writeFileSync(file, Buffer.concat(flowDump.chunks));
+      log(`Núcleo v3: [flujo] volcado de diagnostico escrito: ${file} (${flowDump.bytes} bytes, ${flowDump.chunks.length} fragmentos).`);
+    } catch (e) {
+      log(`Núcleo v3: [flujo] no se pudo escribir el volcado de diagnostico: ${e?.message || e}`);
+    }
+    flowDump.chunks = [];
+  }
   const joinBuffer = new FlvJoinBuffer();
   const destinations = new Map(); // id -> entry
   let sessionActive = false;
@@ -1149,6 +1175,7 @@ function createProgramCore(deps) {
   }
 
   async function stopRecording() {
+    flowDumpFlush();
     if (!recording) return { code: null, error: 'No hay grabación en el núcleo.' };
     const rec = recording;
     recording = null;
@@ -1403,6 +1430,7 @@ function createProgramCore(deps) {
     if (!buf || buf.length === 0) return;
     let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     flowCensus.seen += 1;
+    flowDumpPush(buf);
     if (flowCensus.seen === 1) {
       const hex = Array.from(buf.subarray(0, 16)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
       log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${isEbml ? 'si' : 'no'}, hex=${hex}.`);

@@ -50,6 +50,13 @@ test('nucleo: el censo del flujo escribe el primer fragmento, los descartes y la
   assert.ok(src.includes('flowCensus = { seen: 0, discarded: 0, headerFed: false }'), 'el censo renace con cada codificador');
 });
 
+test('volcado de diagnostico: el nucleo guarda verbatim los primeros bytes del flujo', () => {
+  const core = read('electron/program-core.js');
+  assert.ok(core.includes('flujo-dump.bin'), 'el volcado vive junto al registro');
+  assert.ok(core.includes('flowDumpPush(buf)'), 'cada fragmento que llega se vuelca antes de cualquier descarte');
+  assert.ok(core.includes('volcado de diagnostico escrito'), 'la escritura del volcado se declara en el registro');
+});
+
 test('censo con hex: los primeros bytes del flujo se escriben en ambos extremos de la costura', () => {
   const core = read('electron/program-core.js');
   assert.ok(core.includes('hex=${hex}'), 'el nucleo vuelca los primeros 16 bytes de lo que recibe');
