@@ -418,6 +418,13 @@ export default function RemoteCam() {
     if (handshakeTimerRef.current) clearInterval(handshakeTimerRef.current)
     if (iceRecoveryTimerRef.current) clearTimeout(iceRecoveryTimerRef.current)
     const rtcConfig = await getConfiguredWebRtcConfig()
+    // La desconexión del intento anterior viaja con SU connectionId
+    // (el que el estudio tiene registrado como dueño): antes se
+    // sobrescribía el ref con el id nuevo ANTES de enviarla y el
+    // estudio la descartaba por no coincidir, dejando la conexión
+    // vieja viva y dueña de la sala.
+    const previousConnectionId = connectionIdRef.current
+    const previousStartedAt = connectionStartedAtRef.current
     const connectionId = `conn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
     connectionIdRef.current = connectionId
     connectionStartedAtRef.current = Date.now()
@@ -432,12 +439,14 @@ export default function RemoteCam() {
     const previousChannel = channelRef.current
     channelRef.current = null
     if (previousChannel) {
-      try {
-        await Promise.race([
-          previousChannel.send({ type: 'broadcast', event: 'signal', payload: { type: 'phone-disconnect', slot, connectionId: connectionIdRef.current, connectionStartedAt: connectionStartedAtRef.current, sender: 'phone' } }),
-          new Promise(resolve => setTimeout(resolve, 500)),
-        ])
-      } catch {}
+      if (previousConnectionId) {
+        try {
+          await Promise.race([
+            previousChannel.send({ type: 'broadcast', event: 'signal', payload: { type: 'phone-disconnect', slot, connectionId: previousConnectionId, connectionStartedAt: previousStartedAt, sender: 'phone' } }),
+            new Promise(resolve => setTimeout(resolve, 500)),
+          ])
+        } catch {}
+      }
       try { await supabase.removeChannel(previousChannel) } catch {}
     }
 
@@ -550,7 +559,7 @@ export default function RemoteCam() {
 
         await channel.send({
           type: 'broadcast', event: 'signal',
-          payload: { type: 'offer', sdp: offer, connectionId, connectionStartedAt: connectionStartedAtRef.current, sender: 'phone', slot, guestName: guestName.trim() || undefined, sessionRole },
+          payload: { type: 'offer', sdp: offer, connectionId, deviceId: deviceSessionIdRef.current, connectionStartedAt: connectionStartedAtRef.current, sender: 'phone', slot, guestName: guestName.trim() || undefined, sessionRole },
         })
         offerSentRef.current = true
       } catch (err) {
@@ -564,6 +573,21 @@ export default function RemoteCam() {
       if (!payload || payload.sender === 'phone') return
       if (payload.connectionId && payload.connectionId !== connectionId) return
 
+      if (payload.type === 'room-busy') {
+        // La sala ya tiene una conexión viva de OTRO dispositivo: el
+        // estudio rechazó la oferta en vez de secuestrar su ranura.
+        // Este celular se detiene y lo declara; no pelea por la sala.
+        if (handshakeTimerRef.current) clearInterval(handshakeTimerRef.current)
+        if (iceRecoveryTimerRef.current) clearTimeout(iceRecoveryTimerRef.current)
+        try { pc.close() } catch {}
+        if (isAuto) {
+          setErrorMsg('La ranura que el estudio te asignó se ocupó en este momento. Cierra esta página y vuelve a abrir el enlace para recibir otra ranura.')
+        } else {
+          setErrorMsg(`La CAM ${slot} ya está en uso por otro dispositivo. Pide que lo desconecten o entra con el enlace de otra ranura.`)
+        }
+        setStatus('error')
+        return
+      }
       if (payload.type === 'studio-ready') {
         if (pc.connectionState !== 'connected') {
           offerSentRef.current = false

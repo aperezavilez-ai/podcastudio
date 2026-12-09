@@ -4231,7 +4231,12 @@ function PodcastStudioApp() {
               assignedSlots: assignedSlotsRef.current,
               liberadasAlMotor: nativeReleasedCamsRef.current,
               localStreamActive: Boolean(localStreamRef.current),
-              requestingDeviceId: `cloud_${slotIdx}`,
+              // Identidad REAL del celular cuando el auto-despacho le
+              // reservó esta sala: con `cloud_<sala>` la reserva se
+              // juzgaba «de un extraño» y el propio dueño era
+              // desplazado de su ranura (raíz M2, 2026-12-08). Sin
+              // reserva (enlace fijo) manda la identidad de la sala.
+              requestingDeviceId: assignedSlotsRef.current?.[slotIdx] || `cloud_${slotIdx}`,
             };
             const decision = decidirColocacionRemotaCloud({
               sala: slotIdx,
@@ -4257,6 +4262,7 @@ function PodcastStudioApp() {
               // otra escritura, ninguna parada de tracks.
               const placedSlot = decision.placedSlot;
               ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} decision=actualizar (re-emisión, colocación viva) destino=CAM ${placedSlot + 1}`);
+              slotStreamsRef.current = { ...slotStreamsRef.current, [placedSlot]: stream };
               setSlotStreams(prev => {
                 const next = { ...prev };
                 for (const [k, s] of Object.entries(next)) {
@@ -4275,6 +4281,13 @@ function PodcastStudioApp() {
             const placedSlot = decisionDespues.placedSlot;
             ventanaDiagSend('ranura', `camino=cloud sala ${slotIdx + 1} pedida=CAM ${slotIdx + 1} ocupacionPedida=[${fuentesDeOcupacion(slotIdx, fuentesOcupacion).join(',') || 'libre'}] decision=colocar destino=CAM ${placedSlot + 1}${decisionDespues.reubicada ? ' reubicada=true' : ''}`);
             colocacionCloudRef.current[slotIdx] = placedSlot;
+            // Este camino también escribe los refs AL INSTANTE, como
+            // USB/WiFi/pantalla/modal: decidir contra refs que solo se
+            // sincronizan tras el render dejaba la colocación recién
+            // hecha invisible para la siguiente decisión cloud, y dos
+            // llegadas seguidas podían pisarse (raíz M3, 2026-12-08).
+            slotStreamsRef.current = { ...slotStreamsRef.current, [placedSlot]: stream };
+            cameraMetaRef.current = { ...cameraMetaRef.current, [placedSlot]: { deviceId: `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' } };
             if (decisionDespues.reubicada) {
               logger.log(`[Cloud WebRTC] CAM ${slotIdx + 1} estaba ocupada: el celular se colocó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
               setMobileStatus(`CAM ${slotIdx + 1} estaba ocupada: el celular se conectó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
@@ -5835,7 +5848,15 @@ function PodcastStudioApp() {
         ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} pedida=CAM ${slot + 1} decision=reutilizar (ya colocada) destino=CAM ${idx + 1}`);
         try {
           cameraHub.connectCamera('remote', idx, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${idx}`, label: label || `Cámara ${idx + 1}` } });
-        } catch (e) {}
+        } catch (e) {
+          // La compuerta manda (raíz M4, 2026-12-08): si el Hub ve la
+          // ranura ocupada por otra fuente, NO se escribe nada — antes
+          // el catch se tragaba el SLOT_OCCUPIED y la escritura de
+          // abajo pisaba a la ocupante igual. La cámara ya colocada
+          // queda como está; solo se declara el rechazo.
+          ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} decision=compuerta-rechaza destino=CAM ${idx + 1}`);
+          return idx;
+        }
         setSlotStreams(prev => ({ ...prev, [idx]: remoteStream }));
         return idx;
       }
@@ -5864,7 +5885,13 @@ function PodcastStudioApp() {
     }
     try {
       cameraHub.connectCamera('remote', targetSlot, { stream: remoteStream, meta: { ...meta, id: meta.id || `remote_${targetSlot}`, label: label || `Cámara ${targetSlot + 1}` } });
-    } catch (e) {}
+    } catch (e) {
+      // La compuerta manda (raíz M4, 2026-12-08): un SLOT_OCCUPIED del
+      // Hub detiene la colocación — no se escribe la ranura.
+      ventanaDiagSend('ranura', `camino=modal dispositivo=${meta.id || 'remota'} decision=compuerta-rechaza destino=CAM ${targetSlot + 1}`);
+      showToast(`El Hub rechazó colocar la cámara remota en CAM ${targetSlot + 1} porque la ranura está ocupada: no se reemplazó a ninguna cámara.`, 'error', 8000);
+      return null;
+    }
     slotStreamsRef.current = { ...slotStreamsRef.current, [targetSlot]: remoteStream };
     setSlotStreams(prev => ({ ...prev, [targetSlot]: remoteStream }));
     setCameraMeta(prev => ({

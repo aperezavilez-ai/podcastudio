@@ -8,6 +8,7 @@
 
 import { supabase } from '../lib/supabase.js'
 import { getConfiguredWebRtcConfig } from './rtcConfig.js'
+import { evaluarOfertaDeSala } from './remoteCameraSlots.mjs'
 
 export class BaseStreamTransport {
   constructor(options = {}) {
@@ -59,6 +60,7 @@ export class P2PStreamTransport extends BaseStreamTransport {
     this.iceTimers = new Map()
     this.offerVersions = new Map()
     this.connectionIds = new Map()
+    this.deviceIds = new Map()
     this.connectionStartedAt = new Map()
     this.lastInbound = new Map()
   }
@@ -96,9 +98,37 @@ export class P2PStreamTransport extends BaseStreamTransport {
 
       if (payload.type === 'offer') {
         try {
+          // Dueña de la sala (raíz del secuestro de CAM 2, 2026-12-08):
+          // el veredicto de propiedad es evaluarOfertaDeSala
+          // (remoteCameraSlots.mjs). Si la sala tiene dueña VIVA y la
+          // oferta es de otra, NO se cierra ni se reemplaza nada: se
+          // rechaza con 'room-busy' dirigido a la intrusa.
+          const ownerPc = this.peerConnections.get(slotIndex)
+          const veredictoOferta = evaluarOfertaDeSala({
+            ownerConnectionId: this.connectionIds.get(slotIndex),
+            ownerDeviceId: this.deviceIds.get(slotIndex),
+            ownerState: ownerPc ? (ownerPc.connectionState || ownerPc.signalingState) : null,
+            connectionId: payload.connectionId,
+            deviceId: payload.deviceId,
+          })
+          if (veredictoOferta === 'rechazar-ocupada') {
+            try {
+              const ch = this.channels.get(slotIndex)
+              if (ch) {
+                ch.send({
+                  type: 'broadcast', event: 'signal',
+                  payload: { type: 'room-busy', slot: slotIndex, connectionId: payload.connectionId, sender: 'studio' },
+                }).catch(() => {})
+              }
+            } catch {}
+            return
+          }
           const previousConnectionId = this.connectionIds.get(slotIndex)
           if (payload.connectionId) {
             this.connectionIds.set(slotIndex, payload.connectionId)
+          }
+          if (payload.deviceId) {
+            this.deviceIds.set(slotIndex, payload.deviceId)
           }
           const queuedCandidates = this.iceQueues.get(slotIndex) || []
           this.iceQueues.set(slotIndex, payload.connectionId && previousConnectionId !== payload.connectionId
@@ -389,6 +419,7 @@ export class P2PStreamTransport extends BaseStreamTransport {
         this.activeTracks.delete(slotIndex)
         this.compoundStreams.delete(slotIndex)
         this.connectionIds.delete(slotIndex)
+        this.deviceIds.delete(slotIndex)
         this.connectionStartedAt.delete(slotIndex)
 
         const timer = this.statsTimers.get(slotIndex)

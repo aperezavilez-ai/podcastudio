@@ -127,21 +127,39 @@ public class SplashForm : Form
         {
             try
             {
-                // Limpiar procesos zombis huérfanos que impiden que el nuevo Electron adquiera el bloqueo
+                // Limpiar procesos zombis huerfanos que impiden que el nuevo Electron adquiera el bloqueo.
+                // Raiz (2026-12-08): Kill() sin confirmar la muerte lanzaba el nuevo
+                // Electron mientras el anterior aun retenia el candado de instancia
+                // unica; el nuevo salia en silencio (requestSingleInstanceLock) y el
+                // splash esperaba los 60 s completos para terminar en error. Ahora
+                // se CONFIRMA la muerte de cada proceso antes de lanzar el nuevo.
                 try
                 {
                     Process currentProc = Process.GetCurrentProcess();
+                    System.Collections.Generic.List<Process> killed = new System.Collections.Generic.List<Process>();
                     foreach (Process p in Process.GetProcessesByName("PodcastStudio"))
                     {
-                        if (p.Id != currentProc.Id) { try { p.Kill(); } catch {} }
+                        if (p.Id != currentProc.Id) { try { p.Kill(); killed.Add(p); } catch {} }
                     }
                     foreach (Process p in Process.GetProcessesByName("electron"))
                     {
-                        try { p.Kill(); } catch {}
+                        try { p.Kill(); killed.Add(p); } catch {}
                     }
                     foreach (Process p in Process.GetProcessesByName("ffmpeg"))
                     {
-                        try { p.Kill(); } catch {}
+                        try { p.Kill(); killed.Add(p); } catch {}
+                    }
+                    foreach (Process p in killed)
+                    {
+                        try { p.WaitForExit(5000); } catch {}
+                    }
+                    // Verificacion final: no lanzar mientras quede un electron vivo.
+                    int guardMs = 0;
+                    while (guardMs < 5000)
+                    {
+                        if (Process.GetProcessesByName("electron").Length == 0) break;
+                        Thread.Sleep(100);
+                        guardMs += 100;
                     }
                 }
                 catch {}
@@ -162,10 +180,16 @@ public class SplashForm : Form
 
                 UpdateStatus("Conectando interfaz gráfica...");
 
-                // Detección sincronizada: esperar hasta que la ventana de PodcastStudio esté visible
+                // Detección sincronizada: esperar hasta que la ventana de PodcastStudio esté visible.
+                // Raiz (2026-12-08): el tope duro de 60 s mataba el arranque en
+                // maquinas lentas aunque Electron siguiera vivo y cargando (el
+                // splash moria y la app quedaba huerfana o ni abria). Ahora el
+                // error solo llega a la cota absoluta de 180 s; mientras el
+                // proceso viva se sigue esperando, y si muere, la rama de
+                // HasExited de abajo lo reporta con su registro.
                 int waitedMs = 0;
                 bool readyDetected = false;
-                while (waitedMs < 60000)
+                while (waitedMs < 180000)
                 {
                     Thread.Sleep(30);
                     waitedMs += 30;
@@ -173,6 +197,7 @@ public class SplashForm : Form
                     if (waitedMs == 3000) UpdateStatus("Iniciando componentes del estudio...");
                     else if (waitedMs == 6000) UpdateStatus("Preparando interfaz de broadcast...");
                     else if (waitedMs == 10000) UpdateStatus("Cargando motor de video...");
+                    else if (waitedMs == 60000) UpdateStatus("Tardando m\u00e1s de lo normal, sigo esperando...");
 
                     // Verificar si electron.exe crasheó de forma prematura
                     try

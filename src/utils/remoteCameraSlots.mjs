@@ -233,6 +233,36 @@ export function decidirColocacionRemotaCloud({
   };
 }
 
+// Raíz del secuestro de CAM 2 (2026-12-08) — DUEÑA DE LA SALA en el
+// transporte cloud. La sala (studio_cam_N) tenía conexiones anónimas:
+// cualquier oferta nueva cerraba el PeerConnection de la ocupante y
+// el estudio escribía el stream intruso sobre su ranura, porque ni el
+// transporte ni la colocación comparaban identidad. Esta función es
+// el veredicto ÚNICO de propiedad de sala que el transporte consulta
+// ante CADA oferta:
+//   - Sin dueña registrada, o con su PeerConnection muerta
+//     (failed/disconnected/closed) ⇒ 'aceptar'.
+//   - La misma conexión (connectionId) o el MISMO dispositivo
+//     (deviceId persistente del celular) ⇒ 'aceptar': es la dueña
+//     renegociando o volviendo; su ranura es suya.
+//   - Dueña viva y oferta de otro ⇒ 'rechazar-ocupada': la oferta no
+//     toca NADA de la dueña; el transporte avisa 'room-busy' a la
+//     intrusa y la sala queda intacta hasta que la dueña se
+//     desconecte o su conexión muera.
+export function evaluarOfertaDeSala({
+  ownerConnectionId = null,
+  ownerDeviceId = null,
+  ownerState = null,
+  connectionId = null,
+  deviceId = null,
+} = {}) {
+  if (!ownerConnectionId || !ownerState) return 'aceptar';
+  if (ownerState === 'failed' || ownerState === 'disconnected' || ownerState === 'closed') return 'aceptar';
+  if (connectionId && connectionId === ownerConnectionId) return 'aceptar';
+  if (deviceId && ownerDeviceId && deviceId === ownerDeviceId) return 'aceptar';
+  return 'rechazar-ocupada';
+}
+
 // v3.3.1 (defecto 2, reglas b y c) — ranura para RECONECTAR una cámara
 // ya conocida (guardada): (b) recupera SU ranura anterior si está libre;
 // (c) si no, la primera ranura libre en orden de ranuras. Nunca la
