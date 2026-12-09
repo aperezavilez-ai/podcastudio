@@ -2246,6 +2246,15 @@ export function getInitHeader() {
   return cachedInitHeader ? cachedInitHeader.slice(0) : null;
 }
 
+// Identidad del grabador vigente para el registro del nucleo: el
+// contrato renderer->nucleo es WebM y cualquier desviacion (otro
+// contenedor, grabador inactivo, sin grabador) debe quedar escrita,
+// nunca silenciosa.
+export function getMasterRecorderInfo() {
+  if (!mediaRecorder) return 'sin grabador (modo de chunks externo o motor apagado)';
+  return `mime=${mediaRecorder.mimeType || '(sin mime declarado)'} estado=${mediaRecorder.state} cabeceraEBML=${cachedInitHeader ? 'si' : 'no'}`;
+}
+
 // Cabecera SOLO si pertenece a la sesión de MediaRecorder que sigue activa.
 // Una cabecera de una sesión anterior ya detenida no sirve: el EBML describe
 // otra grabación y corrompería la nueva. Usar al empezar a grabar con el
@@ -2363,20 +2372,22 @@ export function startBroadcastEngine(initialState, onChunk, { chunkSource = 'med
 function createMasterMediaRecorder() {
   if (!masterStream) return null;
   const hasAudioTrack = masterStream.getAudioTracks().length > 0;
+  // CONTRATO renderer->nucleo (Electron): SOLO WebM. El nucleo consume
+  // fragmentos WebM y su demuxer espera EBML; un MediaRecorder que
+  // eligiera MP4 entregaria fragmentos que el nucleo descarta en
+  // silencio y la sesion entera quedaria en 0 bytes sin un solo error.
+  // MP4 solo existe en la lista de navegador puro (esWebPuro), donde el
+  // archivo se descarga directo y el nucleo no interviene.
   const preferredMimes = hasAudioTrack
     ? [
         'video/webm;codecs=h264,opus',
         'video/webm;codecs=h264',
-        'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4',
         'video/webm;codecs=vp8,opus',
         'video/webm;codecs=vp9,opus',
         'video/webm'
       ]
     : [
         'video/webm;codecs=h264',
-        'video/mp4;codecs=avc1',
-        'video/mp4',
         'video/webm;codecs=vp8',
         'video/webm;codecs=vp9',
         'video/webm'

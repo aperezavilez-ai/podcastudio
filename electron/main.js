@@ -3330,6 +3330,12 @@ ipcMain.on('program-flow-mode', (event, mode) => {
   if (mode && programCore?.setProgramFlowMode) programCore.setProgramFlowMode(mode);
 });
 
+// El grabador del renderer se declara en el mismo registro (mime,
+// estado, cabecera): un flujo que muere deja su causa escrita aqui.
+ipcMain.on('program-recorder-info', (event, text) => {
+  appendStreamLog(`Núcleo v3: grabador del renderer: ${String(text || 'sin datos').slice(0, 200)}`);
+});
+
 // Pausa de grabación del núcleo: el reparto deja de alimentar al
 // consumidor de grabación (equivalente a la pausa real del MediaRecorder
 // dedicado que esto reemplaza); el directo no se toca.

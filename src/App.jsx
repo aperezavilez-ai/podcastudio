@@ -48,7 +48,7 @@ import {
   captureMasterCanvasSnapshot, getMasterCanvas, getProgramStream, hasMasterCanvasPresentedFrames,
   setVoiceMonitor, syncStudioAudio, getCameraSnapshots,
   startNativeEngineBroadcast, stopNativeEngineBroadcast,
-  getActiveInitHeader, getOrWaitForInitHeader, restartMasterMediaRecorder,
+  getActiveInitHeader, getOrWaitForInitHeader, restartMasterMediaRecorder, getMasterRecorderInfo,
   setProgramFrameTap, switchEngineToWebmChunks, setProgramSize,
   registerCameraVideoElement, getCameraFrameHealth,
   getCompositionGovernorState, getRenderDiagStats,
@@ -4644,6 +4644,15 @@ function PodcastStudioApp() {
     try { window.api?.setProgramFlowMode?.(mode || 'desconocido'); } catch {}
   };
 
+  // El grabador del renderer se reporta al registro del nucleo al
+  // arrancar cada flujo (y otra vez a los 1,5 s, cuando la cabecera ya
+  // debio llegar): si el flujo muere, el registro dice que grabador
+  // habia, con que mime y si la cabecera EBML existio. Nunca en silencio.
+  const reportRecorderInfoToCore = () => {
+    try { window.api?.reportRecorderInfo?.(getMasterRecorderInfo()); } catch {}
+    setTimeout(() => { try { window.api?.reportRecorderInfo?.(getMasterRecorderInfo()); } catch {} }, 1500);
+  };
+
   // Arranca la bomba WebCodecs + el grabador solo-audio sobre el
   // masterStream ya creado por el motor en modo 'external'.
   const startWebcodecsFlow = async (masterStream) => {
@@ -4730,6 +4739,7 @@ function PodcastStudioApp() {
       programFlowRef.current.mode = 'webm';
     }
     notifyProgramFlowMode(programFlowRef.current.mode || flowMode);
+    reportRecorderInfoToCore();
     return masterStream;
   };
   programFlowStarterRef.current = startProgramFlowFromCurrentState;
@@ -4855,6 +4865,7 @@ function PodcastStudioApp() {
           // comience limpia desde el segundo 0 con su cabecera WebM EBML completa y válida:
           if (!isStreamingRef.current) {
             restartMasterMediaRecorder();
+            reportRecorderInfoToCore();
           }
         }
 

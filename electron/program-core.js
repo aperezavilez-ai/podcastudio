@@ -314,6 +314,11 @@ function createProgramCore(deps) {
   let encoderLastFrameLogAt = 0;
   let preModeAudioChunks = [];
   let webmHeaderBuffer = null;
+  // Censo del flujo WebM por generacion del codificador: el primer
+  // fragmento, los descartes sin cabecera y la alimentacion de la
+  // cabecera quedan en el registro. Un flujo que muere de hambre se
+  // diagnostica con estas lineas, nunca mas en silencio.
+  let flowCensus = { seen: 0, discarded: 0, headerFed: false };
   const joinBuffer = new FlvJoinBuffer();
   const destinations = new Map(); // id -> entry
   let sessionActive = false;
@@ -511,6 +516,7 @@ function createProgramCore(deps) {
       }
       createSessionWriter();
       proc._needsWebmHeader = (mode === 'webm');
+      flowCensus = { seen: 0, discarded: 0, headerFed: false };
       encoderProc = proc;
       log(`Núcleo v2: proceso de programa en marcha (modo ${mode}, codificador ${encoderLabel}).`);
       proc.stdout.on('data', (chunk) => fanout(chunk));
@@ -1396,6 +1402,10 @@ function createProgramCore(deps) {
   function writeWebm(buf) {
     if (!buf || buf.length === 0) return;
     let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    flowCensus.seen += 1;
+    if (flowCensus.seen === 1) {
+      log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${isEbml ? 'si' : 'no'}.`);
+    }
     if (isEbml && encoderProc && !encoderProc._needsWebmHeader) {
       // GENERACIÓN NUEVA del flujo WebM (frontera = la cabecera EBML):
       // el MediaRecorder del renderer reinicia en cada arranque de
@@ -1436,15 +1446,27 @@ function createProgramCore(deps) {
           if (isEbml) {
             writeIntake(encoderProc, buf, 0);
             encoderProc._needsWebmHeader = false;
+            if (!flowCensus.headerFed) {
+              flowCensus.headerFed = true;
+              log(`Núcleo v3: [flujo] cabecera EBML alimentada al codificador (${buf.length} bytes).`);
+            }
             return;
           } else if (webmHeaderBuffer) {
             writeIntake(encoderProc, webmHeaderBuffer, 0);
             encoderProc._needsWebmHeader = false;
             writeIntake(encoderProc, buf, 0);
+            if (!flowCensus.headerFed) {
+              flowCensus.headerFed = true;
+              log(`Núcleo v3: [flujo] cabecera EBML alimentada al codificador (${webmHeaderBuffer.length} bytes, repetida desde el respaldo).`);
+            }
             return;
           } else {
             // Aún no tenemos cabecera EBML para iniciar FFmpeg:
             // Descartar fragmentos intermedios para no corromper la entrada de FFmpeg
+            flowCensus.discarded += 1;
+            if (flowCensus.discarded <= 3) {
+              log(`Núcleo v3: [flujo] fragmento descartado sin cabecera (#${flowCensus.discarded}, ${buf.length} bytes, ebml=no): el grabador aun no entrega su cabecera.`);
+            }
             return;
           }
         }
