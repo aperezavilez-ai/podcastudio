@@ -204,15 +204,17 @@ function sleepMs(ms) {
 // el proceso anfitrión no cerraba («Promise resolution is still
 // pending but the event loop has already resolved» en la batería
 // program-core sobre Windows, 313 s con las 8 pruebas en verde).
-function writeWithBackpressure(stream, buf, proc) {
+function writeWithBackpressure(stream, buf, proc, opts = {}) {
   return new Promise((resolve, reject) => {
     if (!stream || stream.destroyed) { reject(new Error('stdin no disponible')); return; }
     let settled = false;
+    let timer = null;
     const onDrain = () => done();
     const onStreamError = (e) => done(e instanceof Error ? e : new Error('error en stdin'));
     const onStreamClose = () => done(new Error('stdin cerrado antes de drenar'));
     const onProcClose = () => done(new Error('el proceso se cerro antes de drenar'));
     const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
       try { stream.off('drain', onDrain); } catch (e) {}
       try { stream.off('error', onStreamError); } catch (e) {}
       try { stream.off('close', onStreamClose); } catch (e) {}
@@ -225,12 +227,28 @@ function writeWithBackpressure(stream, buf, proc) {
       if (err) reject(err); else resolve();
     };
     try {
-      const ok = stream.write(buf, (err) => { if (err) done(err); });
+      // El callback de write() es la garantia de Node de que el dato se
+      // entrego (o fallo): asentarse SOLO con 'drain' dejaba la promesa
+      // colgada para siempre cuando el callback llegaba sin error y el
+      // 'drain' nunca se emita (tubo de proceso hijo en Windows): la
+      // cola de admision moria en silencio y el codificador no recibia
+      // ni un byte en toda la sesion (maestros de 0 bytes en vivo).
+      const ok = stream.write(buf, (err) => { if (err) done(err); else done(); });
       if (ok) { done(); return; }
       stream.once('drain', onDrain);
       stream.once('error', onStreamError);
       stream.once('close', onStreamClose);
       if (proc) proc.once('close', onProcClose);
+      // Ninguna escritura sana tarda segundos: si nada la asienta en el
+      // plazo, se rechaza en voz alta y se destruye el tubo para que el
+      // proceso muera y el nucleo lo renazca, en vez de colgar en silencio.
+      const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 10000;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try { stream.destroy(); } catch (e) {}
+          done(new Error(`escritura al codificador sin drenar en ${timeoutMs} ms`));
+        }, timeoutMs);
+      }
     } catch (e) { done(e); }
   });
 }
@@ -1332,10 +1350,18 @@ function createProgramCore(deps) {
     const stream = fdIndex === 3 ? proc.stdio[3] : proc.stdin;
     if (!stream || stream.destroyed) return;
     let slot = intakeQueues.get(proc);
-    if (!slot) { slot = { queue: Promise.resolve() }; intakeQueues.set(proc, slot); }
+    if (!slot) { slot = { queue: Promise.resolve(), errorLogged: false }; intakeQueues.set(proc, slot); }
     slot.queue = slot.queue
       .then(() => writeWithBackpressure(stream, buf, proc))
-      .catch(() => {});
+      .catch((e) => {
+        // Tragar el error en silencio fue parte del defecto: una
+        // admision muerta dejaba la sesion entera sin bytes y sin una
+        // sola linea en el registro. Se declara la primera vez.
+        if (!slot.errorLogged) {
+          slot.errorLogged = true;
+          log(`Núcleo v3: la escritura al codificador falló: ${e?.message || e}`);
+        }
+      });
   }
 
   function writeVideoChunk(buf) {

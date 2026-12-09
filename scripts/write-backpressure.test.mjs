@@ -57,6 +57,27 @@ test('backpressure: si el stdin se cierra sin drain, la promesa se rechaza', asy
   assert.match(out, /^rejected:/);
 });
 
+test('backpressure: el callback de write con exito asienta aunque drain NUNCA llegue (el cuelgue en vivo)', async () => {
+  // Forma exacta del fallo en la maquina de Luis: write() devuelve
+  // false, Node entrega el dato y llama al callback sin error, pero
+  // 'drain' jamas se emite en el tubo del proceso hijo. El codigo
+  // anterior ignoraba el exito del callback y la promesa quedaba
+  // pendiente para siempre: la cola de admision moria y el maestro
+  // quedaba en 0 bytes sin una sola linea en el registro.
+  const s = new EventEmitter();
+  s.destroyed = false;
+  s.write = (buf, cb) => { setImmediate(() => cb(null)); return false; };
+  const out = await settlesWithin(writeWithBackpressure(s, Buffer.from('x'), fakeProc()));
+  assert.equal(out, 'resolved');
+});
+
+test('backpressure: sin callback ni drain, el plazo rechaza en vez de colgar en silencio', async () => {
+  const s = fakeStream(false);
+  s.destroy = () => {};
+  const out = await settlesWithin(writeWithBackpressure(s, Buffer.from('x'), fakeProc(), { timeoutMs: 60 }), 1000);
+  assert.match(out, /^rejected:.*sin drenar/);
+});
+
 test('stdin destruido de entrada: rechazo inmediato', async () => {
   const s = fakeStream(true);
   s.destroyed = true;
