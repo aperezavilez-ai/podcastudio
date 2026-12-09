@@ -4190,7 +4190,7 @@ function PodcastStudioApp() {
         cloudTransportRef.current = cloudTransport;
         const setupSlot = (slotIdx) => {
           const roomCode = `studio_cam_${slotIdx + 1}`;
-          cloudTransport.on('streamConnected', slotIdx, (stream, label) => {
+          cloudTransport.on('streamConnected', slotIdx, (stream, label, deviceIdReal) => {
             logger.log(`[Cloud WebRTC] Cámara conectada en slot ${slotIdx + 1}:`, label);
             // v3.3.1 (defecto 1): la sala NO manda sobre la ocupación.
             // Si la ranura de la sala está ocupada por OTRA fuente, el
@@ -4231,12 +4231,14 @@ function PodcastStudioApp() {
               assignedSlots: assignedSlotsRef.current,
               liberadasAlMotor: nativeReleasedCamsRef.current,
               localStreamActive: Boolean(localStreamRef.current),
-              // Identidad REAL del celular cuando el auto-despacho le
-              // reservó esta sala: con `cloud_<sala>` la reserva se
-              // juzgaba «de un extraño» y el propio dueño era
-              // desplazado de su ranura (raíz M2, 2026-12-08). Sin
-              // reserva (enlace fijo) manda la identidad de la sala.
-              requestingDeviceId: assignedSlotsRef.current?.[slotIdx] || `cloud_${slotIdx}`,
+              // Identidad REAL del celular: la trae el transporte
+              // desde la oferta (deviceId persistente del teléfono).
+              // Con `cloud_<sala>` la reserva se juzgaba «de un
+              // extraño» y el propio dueño era desplazado de su
+              // ranura (raíz M2, 2026-12-08); la reserva del
+              // auto-despacho queda como respaldo y la sala como
+              // último recurso.
+              requestingDeviceId: deviceIdReal || assignedSlotsRef.current?.[slotIdx] || `cloud_${slotIdx}`,
             };
             const decision = decidirColocacionRemotaCloud({
               sala: slotIdx,
@@ -4287,7 +4289,7 @@ function PodcastStudioApp() {
             // hecha invisible para la siguiente decisión cloud, y dos
             // llegadas seguidas podían pisarse (raíz M3, 2026-12-08).
             slotStreamsRef.current = { ...slotStreamsRef.current, [placedSlot]: stream };
-            cameraMetaRef.current = { ...cameraMetaRef.current, [placedSlot]: { deviceId: `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' } };
+            cameraMetaRef.current = { ...cameraMetaRef.current, [placedSlot]: { deviceId: deviceIdReal || `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' } };
             if (decisionDespues.reubicada) {
               logger.log(`[Cloud WebRTC] CAM ${slotIdx + 1} estaba ocupada: el celular se colocó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
               setMobileStatus(`CAM ${slotIdx + 1} estaba ocupada: el celular se conectó en CAM ${placedSlot + 1} sin desconectar ninguna cámara.`);
@@ -4307,11 +4309,11 @@ function PodcastStudioApp() {
             setCameraMeta(prev => {
               const next = { ...prev };
               for (const [k, meta] of Object.entries(next)) {
-                if (Number(k) !== placedSlot && (meta?.deviceId === `cloud_${placedSlot}` || meta?.deviceId === `cloud_${slotIdx}`)) {
+                if (Number(k) !== placedSlot && (meta?.deviceId === `cloud_${placedSlot}` || meta?.deviceId === `cloud_${slotIdx}` || (deviceIdReal && meta?.deviceId === deviceIdReal))) {
                   delete next[k];
                 }
               }
-              next[placedSlot] = { deviceId: `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' };
+              next[placedSlot] = { deviceId: deviceIdReal || `cloud_${placedSlot}`, label: label || `Celular Remoto (CAM ${placedSlot + 1})`, type: 'remote' };
               return next;
             });
             if (!decisionDespues.reubicada) {
@@ -4399,15 +4401,27 @@ function PodcastStudioApp() {
               localStreamActive: Boolean(localStreamRef.current),
               requestingDeviceId: deviceId,
             };
-            const targetSlot = findAvailableRemoteCameraSlot({
-              slotsCount: camSlotsRef.current.length,
-              streams: fuentesDespacho.streams,
-              cameraMeta: fuentesDespacho.cameraMeta,
-              assignedSlots: fuentesDespacho.assignedSlots,
-              liberadasAlMotor: fuentesDespacho.liberadasAlMotor,
-              localStreamActive: fuentesDespacho.localStreamActive,
-              requestingDeviceId: deviceId,
-            });
+            // Estabilidad de la asignación: un dispositivo que YA
+            // tiene ranura reservada la CONSERVA al re-pedir (su
+            // página recargó o su conexión volvió). Decidir desde
+            // cero contra la foto de ocupación lo movía a la primera
+            // libre de ese instante y su cámara «saltaba» de ranura
+            // en cada reconexión, pisando el orden de las demás.
+            let targetSlot = null;
+            for (const [k, v] of Object.entries(assignedSlotsRef.current || {})) {
+              if (v === deviceId) { targetSlot = Number(k); break; }
+            }
+            if (targetSlot === null || Number.isNaN(targetSlot)) {
+              targetSlot = findAvailableRemoteCameraSlot({
+                slotsCount: camSlotsRef.current.length,
+                streams: fuentesDespacho.streams,
+                cameraMeta: fuentesDespacho.cameraMeta,
+                assignedSlots: fuentesDespacho.assignedSlots,
+                liberadasAlMotor: fuentesDespacho.liberadasAlMotor,
+                localStreamActive: fuentesDespacho.localStreamActive,
+                requestingDeviceId: deviceId,
+              });
+            }
 
             if (targetSlot === null) {
               ventanaDiagSend('ranura', `camino=auto-despacho dispositivo=${deviceId} pedida=primera-libre decision=rechazar destino=ninguna`);

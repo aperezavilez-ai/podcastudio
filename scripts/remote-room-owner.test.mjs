@@ -92,7 +92,7 @@ test('cableado: el celular se identifica (deviceId en la oferta) y obedece room-
 
 test('cableado: el estudio decide con la identidad de la reserva y escribe los refs al instante', () => {
   const a = read('src/App.jsx');
-  assert.match(a, /requestingDeviceId: assignedSlotsRef\.current\?\.\[slotIdx\] \|\| `cloud_\$\{slotIdx\}`/);
+  assert.match(a, /requestingDeviceId: deviceIdReal \|\| assignedSlotsRef\.current\?\.\[slotIdx\] \|\| `cloud_\$\{slotIdx\}`/);
   // M4: el rechazo del Hub detiene la colocación del modal.
   assert.match(a, /decision=compuerta-rechaza/);
 });

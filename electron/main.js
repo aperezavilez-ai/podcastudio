@@ -522,8 +522,24 @@ async function startMediaServer() {
   mediaServerHttp = plainHttpServer;
   httpWsServer = new WebSocketServer({ server: plainHttpServer });
 
-  const setupWebSocketConnection = (ws) => {
-    const clientId = `Client_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 4)}`;
+  const setupWebSocketConnection = (ws, req) => {
+    // Identidad del dispositivo: la pagina de camara LAN guarda un
+    // deviceId persistente (localStorage) y lo manda en la URL del
+    // WebSocket. Sin identidad estable, cada reconexion del mismo
+    // celular nacia como un cliente NUEVO (id aleatorio por socket) y
+    // el estudio no podia reconocerlo como dueno de su ranura: el
+    // fantasma de su conexion anterior y su nueva conexion se
+    // disputaban la colocacion. Con deviceId, el clientId ES el
+    // dispositivo y vale igual para ofertas, candidatos, respuestas
+    // y desconexion. Los demas clientes (mando, tally) no mandan
+    // deviceId y conservan el id aleatorio de siempre.
+    let deviceIdParam = '';
+    try {
+      deviceIdParam = new URL((req && req.url) || '', 'http://localhost').searchParams.get('deviceId') || '';
+    } catch (e) {}
+    const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(deviceIdParam)
+      ? deviceIdParam
+      : `Client_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 4)}`;
     ws.clientId = clientId;
     mobileClients.set(clientId, ws);
 
@@ -715,9 +731,25 @@ async function startMediaServer() {
         <script>
           const LOCAL_IP = '${LOCAL_IP}';
           const urlParams = new URLSearchParams(window.location.search);
-          const guestSlot = urlParams.get('slot') || '2';
+          // Sin ?slot= la camara es AUTOMATICA (primera ranura libre):
+          // antes el defecto era '2' y TODO celular que abria el
+          // enlace de invitado pedia la CAM 2, peleando por ella.
+          const guestSlot = urlParams.get('slot') || '';
           const guestName = urlParams.get('name') || '';
           const guestRole = urlParams.get('role') || 'guest';
+          // Identidad persistente del dispositivo (sobrevive recargas
+          // y reconexiones): el estudio reconoce al celular como
+          // dueno de su ranura en vez de estrenarlo como desconocido.
+          let psDeviceId = '';
+          try {
+            psDeviceId = localStorage.getItem('ps_device_id') || '';
+            if (!psDeviceId) {
+              psDeviceId = 'Dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
+              localStorage.setItem('ps_device_id', psDeviceId);
+            }
+          } catch (e) {
+            psDeviceId = 'Dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
+          }
 
           // Screen WakeLock para que la pantalla del invitado nunca se apague en vivo
           if ('wakeLock' in navigator) {
@@ -742,7 +774,9 @@ async function startMediaServer() {
             const h2 = document.querySelector('#startDialog h2');
             if (h2) h2.innerText = '¡Hola ' + guestName + '!';
             const p = document.querySelector('#startDialog p');
-            if (p) p.innerText = 'Conéctate al estudio en vivo (CAM ' + guestSlot + ') con retorno limpio Mix-Minus N-1 sin eco.';
+            if (p) p.innerText = guestSlot
+              ? 'Conéctate al estudio en vivo (CAM ' + guestSlot + ') con retorno limpio Mix-Minus N-1 sin eco.'
+              : 'Conéctate al estudio en vivo (el estudio te asigna la primera cámara libre) con retorno limpio Mix-Minus N-1 sin eco.';
           }
 
           function updateStatus(text, type) {
@@ -753,8 +787,8 @@ async function startMediaServer() {
           function connectWebSocket() {
             return new Promise((resolve) => {
               const isHttps = window.location.protocol === 'https:';
-              const wssUrl = 'wss://' + LOCAL_IP + ':3000';
-              const wsUrl = 'ws://' + LOCAL_IP + ':3001';
+              const wssUrl = 'wss://' + LOCAL_IP + ':3000?deviceId=' + encodeURIComponent(psDeviceId);
+              const wsUrl = 'ws://' + LOCAL_IP + ':3001?deviceId=' + encodeURIComponent(psDeviceId);
               const primaryUrl = isHttps ? wssUrl : wsUrl;
 
               let socket = new WebSocket(primaryUrl);
@@ -933,7 +967,12 @@ async function startMediaServer() {
               await pc.setLocalDescription(offer);
 
               if (ws && ws.readyState === 1) {
-                ws.send(JSON.stringify({ type: 'offer', offer: offer, slot: guestSlot, name: guestName, role: guestRole }));
+                // slot solo viaja cuando el enlace lo pidio (?slot=N):
+                // en automatico no se manda y el estudio asigna la
+                // primera ranura libre sin tocar a las ocupantes.
+                const offerMsg = { type: 'offer', offer: offer, name: guestName, role: guestRole, deviceId: psDeviceId };
+                if (guestSlot) offerMsg.slot = guestSlot;
+                ws.send(JSON.stringify(offerMsg));
               }
             } catch (err) {
               startDialog.style.display = 'block';

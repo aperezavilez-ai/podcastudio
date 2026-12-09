@@ -246,7 +246,7 @@ export class P2PStreamTransport extends BaseStreamTransport {
             if (sig && sig === lastEmittedTrackSig) return
             lastEmittedTrackSig = sig
             this.compoundStreams.set(slotIndex, stableStream)
-            this.emit('streamConnected', slotIndex, stableStream, callerLabel)
+            this.emit('streamConnected', slotIndex, stableStream, callerLabel, this.deviceIds.get(slotIndex) || null)
           }
 
           newPc.ontrack = (trackEvent) => {

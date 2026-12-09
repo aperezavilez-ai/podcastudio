@@ -57,6 +57,6 @@ test('transporte: dispatchStreamUpdate no re-emite con las mismas pistas y entre
     'un re-anuncio con la misma firma se descarta en origen');
   assert.ok(!transportSource.includes('new MediaStream(liveTracks)'),
     'ya no se construye un MediaStream fresco por anuncio');
-  assert.ok(transportSource.includes("this.emit('streamConnected', slotIndex, stableStream, callerLabel)"),
-    'lo que se emite es el stream estable de la conexión');
+  assert.ok(transportSource.includes("this.emit('streamConnected', slotIndex, stableStream, callerLabel, this.deviceIds.get(slotIndex) || null)"),
+    'lo que se emite es el stream estable de la conexión, con el deviceId real del celular');
 });
