@@ -142,7 +142,15 @@ function buildExportArgs(opciones) {
   if (f.useComplex) {
     args.push('-filter_complex', f.filter, '-map', '[vout]', '-map', '0:a?');
   } else {
-    args.push('-vf', f.filter, '-map', '0:v', '-map', '0:a?');
+    // El filtro va CALIFICADO al flujo de video 0 (-filter:v:0), nunca
+    // con -vf a secas: con portada hay DOS flujos de video de salida
+    // (el programa y la imagen en copia) y el -vf sin calificar se
+    // amarraba al flujo en copia — FFmpeg rechazaba TODA exportacion
+    // con filtro y portada ("Filtering and streamcopy cannot be used
+    // together", en vivo 2026-12-10: 9:16 y 1:1 muertos, 16:9 copia
+    // sano). El codec ya iba calificado (-c:v:0); el filtro era la
+    // mitad que faltaba.
+    args.push('-filter:v:0', f.filter, '-map', '0:v', '-map', '0:a?');
   }
   if (coverPath) args.push('-map', '1:v');
   let codecArgs = [...argsDeCodificador(encoder, kbps), '-pix_fmt', 'yuv420p'];

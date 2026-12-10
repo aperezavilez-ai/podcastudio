@@ -50,7 +50,8 @@ test('export: 16:9 desde un máster 4K NO es copia: escala y codifica con la esc
     encoder: 'h264_nvenc', sourceWidth: 3840, sourceHeight: 2160,
   });
   assert.equal(b.copy, false);
-  assert.ok(b.args.includes('-vf'));
+  assert.ok(b.args.includes('-filter:v:0'), 'el filtro va calificado al flujo 0');
+  assert.ok(!b.args.includes('-vf'), 'nunca -vf a secas (se amarra al flujo en copia con portada)');
   assert.ok(b.args.includes('scale=1920:1080'));
   assert.ok(b.args.includes('h264_nvenc'));
   assert.ok(b.args.includes('12000k'));
