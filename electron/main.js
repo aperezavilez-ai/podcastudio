@@ -2323,6 +2323,13 @@ ipcMain.handle('save-to-downloads', async (event, { sourcePath, filename }) => {
 // EXPORTACIÓN MULTI-FORMATO NATIVA CON FFMPEG (TIKTOK 9:16, INSTAGRAM 1:1, FACEBOOK 16:9) A 1080P REAL
 ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, projectName, cropMode, coverDataUrl }) => {
   return new Promise(async (resolve) => {
+    // Red de raiz (2026-12-10): un executor async que lanza deja la
+    // promesa externa SIN resolver para siempre — la exportacion se
+    // quedaba colgada en el modal sin proceso, sin archivo y sin
+    // error (asi murio dedupeSource, leida sin declarar: ReferenceError
+    // tragado por el executor). Todo el cuerpo va en try/catch y
+    // cualquier excepcion inesperada RESUELVE con su error visible.
+    try {
     if (!sourcePath || !fs.existsSync(sourcePath)) {
       return resolve({ success: false, error: 'Archivo de video original no encontrado' });
     }
@@ -2415,6 +2422,7 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
       mode,
       codecKey: built.codecKey,
     });
+    let dedupeSource = null;
     {
       const siblingSuffix = siblingSuffixFor(suffix);
       const siblingPath = siblingSuffix ? path.join(projectDir, `${baseName}_${siblingSuffix}.mp4`) : null;
@@ -2479,6 +2487,10 @@ ipcMain.handle('export-social-format', async (event, { sourcePath, formatKey, pr
       limpiarCoverTemporal();
       resolve({ success: false, error: `No se pudo iniciar proceso FFmpeg: ${err.message}` });
     });
+    } catch (err) {
+      try { appendStreamLog(`Exportación: error inesperado en el handler: ${err?.message || err}`); } catch (e) {}
+      resolve({ success: false, error: `Error inesperado en la exportación: ${err?.message || err}` });
+    }
   });
 });
 
