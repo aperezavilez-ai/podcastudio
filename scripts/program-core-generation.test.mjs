@@ -64,8 +64,11 @@ function flvGenBytes() {
   return Buffer.concat(parts);
 }
 
-const EBML_A = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x10, 0x41, 0x41, 0x41]);
-const EBML_B = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x20, 0x42, 0x42, 0x42]);
+// Cabeceras minimas REALISTAS (2026-12-09): el ensamblador del flujo
+// valida una cabecera por su DocType (webm/matroska tras la firma,
+// como en el flujo real de Chrome); una firma pelada ya no basta.
+const EBML_A = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x82, 0x88]), Buffer.from('matroska', 'ascii')]);
+const EBML_B = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x82, 0x84]), Buffer.from('webm', 'ascii')]);
 
 function makeFakeProc() {
   const proc = new EventEmitter();

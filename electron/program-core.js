@@ -1426,15 +1426,107 @@ function createProgramCore(deps) {
     ensureEncoder().then((ok) => { if (ok && encoderProc) writeIntake(encoderProc, buf, 3); });
   }
 
+  // ENSAMBLADOR DEL FLUJO WEBM (correccion de raiz, 2026-12-09): el
+  // MediaRecorder NO garantiza que la cabecera EBML llegue alineada al
+  // inicio de un fragmento — el volcado flujo-dump.bin probo que el
+  // flujo concatenado es un Matroska valido (Opus + H264 1080p) pero
+  // que su primer fragmento puede ser UN SOLO BYTE 0x1A, con la firma
+  // partida entre fragmentos. La deteccion vieja exigia la firma al
+  // frente de UN fragmento: si partia, ningun fragmento la traia, todo
+  // se descartaba y el maestro quedaba en 0 bytes. El ensamblador trata
+  // la entrada como lo que es — un flujo continuo de bytes: acumula,
+  // busca la firma en el flujo, retiene un prefijo parcial de firma al
+  // final (max. 3 bytes) y entrega a writeWebmAssembled SOLO cortes
+  // limpios: un corte que abre en la firma (inicio de generacion) o
+  // bytes de continuacion. Ningun byte valido se descarta jamas.
+  const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
+  let webmPending = Buffer.alloc(0);
+  let webmStreamStarted = false;
+  function webmPartialMagicSuffixLength(b) {
+    const max = Math.min(3, b.length);
+    for (let k = max; k > 0; k -= 1) {
+      let ok = true;
+      for (let i = 0; i < k; i += 1) {
+        if (b[b.length - k + i] !== EBML_MAGIC[i]) { ok = false; break; }
+      }
+      if (ok) return k;
+    }
+    return 0;
+  }
   function writeWebm(buf) {
     if (!buf || buf.length === 0) return;
-    let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    const rawIsEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     flowCensus.seen += 1;
     flowDumpPush(buf);
     if (flowCensus.seen === 1) {
       const hex = Array.from(buf.subarray(0, 16)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-      log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${isEbml ? 'si' : 'no'}, hex=${hex}.`);
+      log(`Núcleo v3: [flujo] primer fragmento de la generacion: ${buf.length} bytes, ebml=${rawIsEbml ? 'si' : 'no'}, hex=${hex}.`);
     }
+    webmPending = webmPending.length === 0 ? Buffer.from(buf) : Buffer.concat([webmPending, buf]);
+    if (!webmStreamStarted) {
+      const cand = firstHeaderCandidate(webmPending, 0);
+      if (!cand || !cand.real) {
+        // Sin cabecera decidida: se conserva desde el primer candidato
+        // indeciso (o el prefijo parcial de firma al final) y se espera
+        // el resto. Los bytes previos a eso no son del contenedor.
+        const keepFrom = cand ? cand.at : webmPending.length - webmPartialMagicSuffixLength(webmPending);
+        if (keepFrom > 0) {
+          flowCensus.discarded += 1;
+          if (flowCensus.discarded <= 3) {
+            log(`Núcleo v3: [flujo] ${keepFrom} bytes previos a la cabecera descartados; se espera la firma EBML en el flujo.`);
+          }
+          webmPending = webmPending.subarray(keepFrom);
+        }
+        return;
+      }
+      if (cand.at > 0) {
+        log(`Núcleo v3: [flujo] cabecera EBML localizada en el flujo tras ${cand.at} bytes previos (llegó partida o retrasada; el flujo se ensambla, no se descarta).`);
+        webmPending = webmPending.subarray(cand.at);
+      }
+      webmStreamStarted = true;
+    }
+    // Ya hay flujo: cortar en cada cabecera nueva VALIDADA (rotacion
+    // de generacion del grabador). Un candidato indeciso (firma al
+    // final, aun sin bytes para validar su DocType) frena la entrega
+    // hasta decidirse; uno con 100+ bytes detras y sin DocType ya es
+    // falso (coincidencia dentro del video) y se salta.
+    for (;;) {
+      const cand = firstHeaderCandidate(webmPending, 4);
+      if (!cand || !cand.real) break;
+      const cut = webmPending.subarray(0, cand.at);
+      webmPending = webmPending.subarray(cand.at);
+      if (cut.length > 0) writeWebmAssembled(Buffer.from(cut));
+    }
+    const cand = firstHeaderCandidate(webmPending, 4);
+    let release;
+    if (cand && !cand.real) {
+      release = cand.at;
+    } else {
+      release = webmPending.length - webmPartialMagicSuffixLength(webmPending);
+    }
+    if (release > 0) {
+      const out = webmPending.subarray(0, release);
+      webmPending = webmPending.subarray(release);
+      writeWebmAssembled(Buffer.from(out));
+    }
+  }
+  // Primer candidato a cabecera desde `from`: { at, real } — real si
+  // tras la firma, dentro de la ventana del encabezado EBML, aparece
+  // el DocType ("webm" o "matroska"); indeciso si aun no hay 100
+  // bytes tras la firma para decidir; los candidatos con 100+ bytes
+  // detras y sin DocType son falsos y se saltan. null si no hay.
+  function firstHeaderCandidate(b, from) {
+    for (let s = b.indexOf(EBML_MAGIC, from); s !== -1; s = b.indexOf(EBML_MAGIC, s + 1)) {
+      const window = b.subarray(s + 4, s + 104);
+      if (window.includes('matroska') || window.includes('webm')) return { at: s, real: true };
+      if (b.length - s < 104) return { at: s, real: false };
+    }
+    return null;
+  }
+
+  function writeWebmAssembled(buf) {
+    if (!buf || buf.length === 0) return;
+    let isEbml = buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
     if (isEbml && encoderProc && !encoderProc._needsWebmHeader) {
       // GENERACIÓN NUEVA del flujo WebM (frontera = la cabecera EBML):
       // el MediaRecorder del renderer reinicia en cada arranque de
@@ -1545,6 +1637,8 @@ function createProgramCore(deps) {
     stopEncoder();
     mode = null;
     webmHeaderBuffer = null;
+    webmPending = Buffer.alloc(0);
+    webmStreamStarted = false;
     // Borrado best effort de los archivos de sesión ya sin referencias
     // (el de la sesión que se cierra se libera al vaciar su cola).
     const closing = sessionWritersByFile.get(sessionFilePath);
